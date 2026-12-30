@@ -1,0 +1,34 @@
+# https://github.com/llvm/llvm-project/issues/191172
+# RUN: superopt --mcpu=znver5 %s -o - | FileCheck %s
+# We do not find this yet.
+# XFAIL: *
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr191172() { ret void }
+...
+---
+# A mask after GF2P8AFFINEQB can be a part of its matrix.
+# CHECK-LABEL: name: pr191172{{$}}
+# CHECK:       i64 134480385{{\)?}}'
+# CHECK:       %0:vr128x = COPY $xmm0
+# CHECK-NEXT:  VGF2P8AFFINEQBZ128r{{.*}}, 0 ::
+# CHECK-NEXT:  $xmm0 = COPY
+name: pr191172
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> <i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128, i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128>'
+    alignment: 16
+  - id: 1
+    value: 'i64 -1085102592571150096'
+    alignment: 8
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128x = COPY $xmm0
+    %1:vr128x = VGF2P8AFFINEQBZ128rmi %0, $rip, 1, $noreg, %const.0, $noreg, 0 :: (load (s128) from constant-pool)
+    %2:vr128x = VPANDQZ128rmb %1, $rip, 1, $noreg, %const.1, $noreg :: (load (s64) from constant-pool)
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...

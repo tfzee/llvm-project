@@ -1,0 +1,251 @@
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+# RUN: superopt --mcpu=znver3 --verbose %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=STATS
+# RUN: superopt --mcpu=znver3 --no-windows --verbose %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=RULES
+# The number of threads does not change the result.
+# RUN: superopt --mcpu=znver3 --threads=1 --verbose %s -o - > %t1 2>&1
+# RUN: superopt --mcpu=znver3 --threads=5 --verbose %s -o - > %t5 2>&1
+# RUN: cmp %t1 %t5
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @and_not() { ret void }
+  define void @factor() { ret void }
+  define void @no_operation_left() { ret void }
+  define void @already_optimal() { ret void }
+  define void @late_input(ptr %p) { ret void }
+  define void @other_block() { ret void }
+  define void @full_adder() { ret void }
+  define void @slow_first() { ret void }
+  define void @load_first(ptr %p) { ret void }
+  define void @through_fixed_registers() { ret void }
+  define void @shared_prefix() { ret void }
+...
+---
+# CHECK-LABEL: name: and_not
+# CHECK:       [[A:%[0-9]+]]:vr256 = COPY $ymm0
+# CHECK-NEXT:  [[B:%[0-9]+]]:vr256 = COPY $ymm1
+# CHECK-NEXT:  [[R:%[0-9]+]]:vr256 = VPANDNYrr [[A]], [[B]]
+# CHECK-NEXT:  $ymm0 = COPY [[R]]
+# STATS:       and_not: 3 -> 1 operations
+name: and_not
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = COPY $ymm1
+    %2:vr256 = AVX2_SETALLONES
+    %3:vr256 = VPXORYrr %0, %2
+    %4:vr256 = VPANDYrr %3, %1
+    $ymm0 = COPY %4
+    RET 0, $ymm0
+...
+---
+# CHECK-LABEL: name: factor
+# CHECK:       [[A:%[0-9]+]]:vr256 = COPY $ymm0
+# CHECK:       [[OR:%[0-9]+]]:vr256 = VPORYrr
+# CHECK-NEXT:  [[R:%[0-9]+]]:vr256 = VPANDYrr
+# CHECK-NEXT:  $ymm0 = COPY [[R]]
+# STATS:       factor: 3 -> 2 operations
+name: factor
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1, $ymm2
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = COPY $ymm1
+    %2:vr256 = COPY $ymm2
+    %3:vr256 = VPANDYrr %0, %1
+    %4:vr256 = VPANDYrr %2, %0
+    %5:vr256 = VPORYrr %3, %4
+    $ymm0 = COPY %5
+    RET 0, $ymm0
+...
+---
+# CHECK-LABEL: name: no_operation_left
+# CHECK:       [[A:%[0-9]+]]:vr128 = COPY $xmm0
+# CHECK-NEXT:  [[B:%[0-9]+]]:vr128 = COPY $xmm1
+# CHECK-NEXT:  [[R:%[0-9]+]]:vr128 = COPY [[A]]
+# CHECK-NEXT:  $xmm0 = COPY [[R]]
+# STATS:       no_operation_left: 2 -> 0 operations
+name: no_operation_left
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = VPXORrr %0, %1
+    %3:vr128 = VPXORrr %1, %2
+    $xmm0 = COPY %3
+    RET 0, $xmm0
+...
+---
+# Blocks without an improvement are not touched, down to the opcodes.
+# CHECK-LABEL: name: already_optimal
+# CHECK:       %2:vr256 = VANDPSYrr %1, %0
+# CHECK-NEXT:  $ymm0 = COPY %2
+# STATS:       already_optimal: nothing to improve
+name: already_optimal
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = COPY $ymm1
+    %2:vr256 = VANDPSYrr %1, %0
+    $ymm0 = COPY %2
+    RET 0, $ymm0
+...
+---
+# %3 is stored before %4 is loaded, so it must not be computed from %4, even
+# though the graph knows %3 == %5 ^ %4.
+# CHECK-LABEL: name: late_input
+# CHECK:       [[NOT:%[0-9]+]]:vr128 = VPXORrr
+# CHECK-NEXT:  MOVDQUmr {{.*}}, [[NOT]]
+# CHECK-NEXT:  [[LOAD:%[0-9]+]]:vr128 = MOVDQUrm
+name: late_input
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $xmm0
+    %0:gr64 = COPY $rdi
+    %1:vr128 = COPY $xmm0
+    %2:vr128 = V_SETALLONES
+    %3:vr128 = VPXORrr %1, %2
+    MOVDQUmr %0, 1, $noreg, 0, $noreg, %3 :: (store (s128) into %ir.p, align 1)
+    %4:vr128 = MOVDQUrm %0, 1, $noreg, 16, $noreg :: (load (s128) from %ir.p, align 1)
+    %5:vr128 = VPXORrr %3, %4
+    %6:vr128 = VPXORrr %1, %4
+    %7:vr128 = VPANDrr %5, %5
+    $xmm0 = COPY %7
+    $xmm1 = COPY %6
+    RET 0, $xmm0, $xmm1
+...
+---
+# A value read in another block is kept.
+# CHECK-LABEL: name: other_block
+# CHECK:       bb.1:
+# CHECK:       $xmm0 = COPY %4
+name: other_block
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = VPANDrr %0, %1
+    %3:vr128 = VPANDNrr %0, %1
+    %4:vr128 = VPORrr %2, %3
+
+  bb.1:
+    $xmm0 = COPY %4
+    RET 0, $xmm0
+...
+---
+# Only the window search finds this: the carry reuses the xor of the sum.
+# CHECK-LABEL: name: full_adder
+# CHECK-NOT:   VPORYrr %0, %1
+# CHECK:       $ymm0 = COPY
+# STATS:       full_adder: 6 -> 5 operations
+# RULES:       full_adder: nothing to improve
+name: full_adder
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1, $ymm2
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = COPY $ymm1
+    %2:vr256 = COPY $ymm2
+    %3:vr256 = VPXORYrr %0, %1
+    %4:vr256 = VPXORYrr %3, %2
+    %5:vr256 = VPANDYrr %0, %1
+    %6:vr256 = VPORYrr %0, %1
+    %7:vr256 = VPANDYrr %6, %2
+    %8:vr256 = VPORYrr %5, %7
+    $ymm0 = COPY %4
+    $ymm1 = COPY %8
+    RET 0, $ymm0, $ymm1
+...
+---
+# The product takes longer than the other operands, so it is used last.
+# CHECK-LABEL: name: slow_first
+# CHECK:       [[SLOW:%[0-9]+]]:vr256 = VPMULHRSWYrr
+# CHECK-NEXT:  VPXORYrr %1, %2
+# CHECK-NEXT:  VPXORYrr %3,
+# CHECK-NEXT:  [[R:%[0-9]+]]:vr256 = VPXORYrr [[SLOW]],
+# CHECK-NEXT:  $ymm0 = COPY [[R]]
+# STATS:       slow_first: 3 -> 3 operations, ready after 6 -> 4 cycles
+# RULES:       slow_first: nothing to improve
+name: slow_first
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1, $ymm2, $ymm3
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = COPY $ymm1
+    %2:vr256 = COPY $ymm2
+    %3:vr256 = COPY $ymm3
+    %4:vr256 = VPMULHRSWYrr %0, %0
+    %5:vr256 = VPXORYrr %4, %1
+    %6:vr256 = VPXORYrr %5, %2
+    %7:vr256 = VPXORYrr %6, %3
+    $ymm0 = COPY %7
+    RET 0, $ymm0
+...
+---
+# STATS:       load_first: 2 -> 2 operations, ready after 10 -> 9 cycles
+name: load_first
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $ymm0, $ymm1
+    %0:gr64 = COPY $rdi
+    %1:vr256 = COPY $ymm0
+    %2:vr256 = COPY $ymm1
+    %3:vr256 = VMOVDQUYrm %0, 1, $noreg, 0, $noreg :: (load (s256) from %ir.p, align 1)
+    %4:vr256 = VPANDYrr %3, %1
+    %5:vr256 = VPANDYrr %4, %2
+    $ymm0 = COPY %5
+    RET 0, $ymm0
+...
+---
+# The quotient is slow, although a copy from $rax defines the register.
+# STATS:       through_fixed_registers: 3 -> 3 operations
+name: through_fixed_registers
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $rsi, $xmm0, $xmm1
+    %0:gr64 = COPY $rdi
+    %1:gr64 = COPY $rsi
+    %2:vr128 = COPY $xmm0
+    %3:vr128 = COPY $xmm1
+    $rax = COPY %0
+    $rdx = COPY %0
+    DIV64r %1, implicit-def $rax, implicit-def dead $rdx, implicit-def dead $eflags, implicit $rax, implicit $rdx
+    %4:gr64 = COPY $rax
+    %5:vr128 = VMOV64toPQIrr %4
+    %6:vr128 = VPXORrr %5, %2
+    %7:vr128 = VPXORrr %6, %3
+    $xmm0 = COPY %7
+    RET 0, $xmm0
+...
+---
+# %5 is needed anyway. Using the product last would take another instruction.
+# STATS:       shared_prefix: nothing to improve
+name: shared_prefix
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1, $ymm2
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = COPY $ymm1
+    %2:vr256 = COPY $ymm2
+    %4:vr256 = VPMULHRSWYrr %0, %0
+    %5:vr256 = VPXORYrr %4, %1
+    %6:vr256 = VPXORYrr %5, %2
+    $ymm0 = COPY %6
+    $ymm1 = COPY %5
+    RET 0, $ymm0, $ymm1
+...

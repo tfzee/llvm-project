@@ -1,0 +1,144 @@
+# Improvements that need several instructions to change at once.
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+# RUN: superopt --mcpu=znver3 --verbose %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=STATS
+# RUN: superopt --mcpu=znver3 --no-windows --verbose %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=RULES
+# RUN: superopt --mcpu=penryn --verbose %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=SSE
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @mirrored() { ret void }
+  define void @halves() { ret void }
+  define void @shared() { ret void }
+  define void @concat_shift() { ret void }
+  define void @optimal() { ret void }
+  define void @widened() { ret void }
+...
+---
+# Both halves of the result are in one interleaved value.
+# CHECK-LABEL: name: mirrored
+# CHECK:       [[V:%[0-9]+]]:vr128 = VPUNPCKLDQrr %0, %1
+# CHECK-NEXT:  VPSHUFDri [[V]], 20
+# CHECK-NEXT:  $xmm0 = COPY
+# RULES:       mirrored: nothing to improve
+# STATS:       mirrored: 3 -> 2 operations, ready after 2 -> 2 cycles
+# SSE:         mirrored: 3 -> 2 operations
+name: mirrored
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = VPUNPCKLDQrr %0, %1
+    %3:vr128 = VPUNPCKLDQrr %1, %0
+    %4:vr128 = VPUNPCKLQDQrr %2, %3
+    $xmm0 = COPY %4
+    RET 0, $xmm0
+...
+---
+# Values of 128 and 256 bits.
+# CHECK-LABEL: name: halves
+# RULES:       halves: nothing to improve
+# STATS:       halves: 5 -> 3 operations
+name: halves
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = COPY $ymm1
+    %2:vr128 = VEXTRACTI128rri %0, 1
+    %3:vr128 = VEXTRACTI128rri %1, 1
+    %4:vr128 = COPY %0.sub_xmm
+    %5:vr128 = COPY %1.sub_xmm
+    %6:vr128 = VPUNPCKLDQrr %4, %2
+    %7:vr128 = VPUNPCKLDQrr %5, %3
+    %8:vr256 = IMPLICIT_DEF
+    %9:vr256 = INSERT_SUBREG %8, %6, %subreg.sub_xmm
+    %10:vr256 = VINSERTI128rri %9, %7, 1
+    $ymm0 = COPY %10
+    RET 0, $ymm0
+...
+---
+# Three results that share work, from BLAKE3.
+# RULES:       shared: nothing to improve
+# STATS:       shared: 5 -> 4 operations
+# SSE:         shared: 5 -> 4 operations
+name: shared
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1, $xmm2
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = COPY $xmm2
+    %3:vr128 = VSHUFPSrri %0, %1, 238
+    %4:vr128 = VPSHUFDri %3, 57
+    %5:vr128 = VPUNPCKLDQrr %0, %2
+    %6:vr128 = VPUNPCKLDQrr %2, %0
+    %7:vr128 = VPUNPCKLQDQrr %5, %6
+    $xmm0 = COPY %4
+    $xmm1 = COPY %5
+    $xmm2 = COPY %7
+    RET 0, $xmm0, $xmm1, $xmm2
+...
+---
+# Shifts of whole registers with an OR in between, from simdutf.
+# CHECK-LABEL: name: concat_shift
+# CHECK:       VPALIGNRrri
+# RULES:       concat_shift: nothing to improve
+# STATS:       concat_shift: 4 -> 3 operations
+name: concat_shift
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1, $xmm2
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = COPY $xmm2
+    %3:vr128 = VPSLLQri %1, 56
+    %4:vr128 = VPSRLQri %0, 8
+    %5:vr128 = VPORrr %3, %4
+    %6:vr128 = VPUNPCKLQDQrr %5, %2
+    $xmm0 = COPY %6
+    RET 0, $xmm0
+...
+---
+# RULES:       optimal: nothing to improve
+# STATS:       optimal: nothing to improve
+name: optimal
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1, $xmm2
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = COPY $xmm2
+    %3:vr128 = VPUNPCKLWDrr %0, %1
+    %4:vr128 = VPUNPCKLDQrr %3, %2
+    $xmm0 = COPY %4
+    RET 0, $xmm0
+...
+---
+# The blends read the undefined upper half of %4, the new code does not.
+# CHECK-LABEL: name: widened
+# CHECK:       [[W:%[0-9]+]]:vr256 = INSERT_SUBREG %{{[0-9]+}}, %0, %subreg.sub_xmm
+# CHECK-NEXT:  VINSERTI128rri [[W]], %1, 1
+# CHECK-NEXT:  $ymm0 = COPY
+# STATS:       widened: 3 -> 1 operations
+name: widened
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1, $ymm2
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr256 = COPY $ymm2
+    %3:vr256 = IMPLICIT_DEF
+    %4:vr256 = INSERT_SUBREG %3, %0, %subreg.sub_xmm
+    %5:vr256 = VINSERTI128rri %2, %1, 1
+    %6:vr256 = VPBLENDDYrri %4, %5, 112
+    %7:vr256 = VPBLENDDYrri %6, %5, 128
+    $ymm0 = COPY %7
+    RET 0, $ymm0
+...

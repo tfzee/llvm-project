@@ -1,0 +1,31 @@
+# https://github.com/llvm/llvm-project/issues/190080
+# RUN: superopt --mcpu=znver5 %s -o - | FileCheck %s
+# We do not find this yet.
+# XFAIL: *
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr190080() { ret void }
+...
+---
+# With the opposite comparison, the broadcast can use the mask.
+# CHECK-LABEL: name: pr190080{{$}}
+# CHECK:       %0:gr64 = COPY $rdi
+# CHECK-NEXT:  %1:vr512 = COPY $zmm0
+# CHECK-NOT:   VMOVDQA64Zrrk
+# CHECK:       VPBROADCASTQrZrrk
+# CHECK-NEXT:  $zmm0 = COPY
+name: pr190080
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $zmm0
+    %0:gr64 = COPY $rdi
+    %1:vr512 = COPY $zmm0
+    %2:vk16wm = VPTESTNMQZrr %1, %1
+    %3:vr512 = VPBROADCASTQrZrr %0
+    %4:vr512 = AVX512_512_SETALLONES
+    %5:vr512 = VMOVDQA64Zrrk %3, %2, %4
+    $zmm0 = COPY %5
+    RET 0, $zmm0
+...

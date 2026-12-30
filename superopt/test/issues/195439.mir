@@ -1,0 +1,32 @@
+# https://github.com/llvm/llvm-project/issues/195439
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+# We do not find this yet.
+# XFAIL: *
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr195439() { ret void }
+...
+---
+# The comparison returns 0 or -1, so a shift does the same as a mask from memory.
+# CHECK-LABEL: name: pr195439{{$}}
+# CHECK:       %0:vr128 = COPY $xmm0
+# CHECK-NEXT:  [[C:%[0-9]+]]:vr128 = nofpexcept VCMPPSrri %0, %0, 3, implicit $mxcsr
+# CHECK-NEXT:  VPSRLDri [[C]], 31
+# CHECK-NEXT:  $xmm0 = COPY
+name: pr195439
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: 'i32 1'
+    alignment: 4
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = nofpexcept VCMPPSrri %0, %0, 3, implicit $mxcsr
+    %2:vr128 = VPBROADCASTDrm $rip, 1, $noreg, %const.0, $noreg :: (load (s32) from constant-pool)
+    %3:vr128 = VPANDrr %1, %2
+    $xmm0 = COPY %3
+    RET 0, $xmm0
+...

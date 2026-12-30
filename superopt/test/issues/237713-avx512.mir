@@ -1,0 +1,28 @@
+# https://github.com/llvm/llvm-project/issues/237713
+# RUN: superopt --mcpu=znver5 %s -o - | FileCheck %s
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr237713() { ret void }
+...
+---
+# %0 != 0 ? 1 : 0 is an unsigned minimum. No mask register is needed.
+# CHECK-LABEL: name: pr237713{{$}}
+# CHECK:       %0:vr512 = COPY $zmm0
+# CHECK-NEXT:  VPMINUBZrm %0,
+# CHECK-NEXT:  $zmm0 = COPY
+name: pr237713
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<64 x i8> splat (i8 1)'
+    alignment: 64
+body: |
+  bb.0:
+    liveins: $zmm0
+    %0:vr512 = COPY $zmm0
+    %1:vk64wm = VPTESTMBZrr %0, %0
+    %2:vr512 = VMOVDQU8Zrmkz %1, $rip, 1, $noreg, %const.0, $noreg :: (load (s512) from constant-pool)
+    $zmm0 = COPY %2
+    RET 0, $zmm0
+...

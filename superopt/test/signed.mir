@@ -1,0 +1,215 @@
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+# RUN: superopt --mcpu=x86-64 --round-trip --verbose %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=SSE2
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @extend() { ret void }
+  define void @extend_wide() { ret void }
+  define void @pack_extended() { ret void }
+  define void @minimum() { ret void }
+  define void @average() { ret void }
+  define void @all_forms() { ret void }
+  define void @sse2_forms() { ret void }
+  define void @new_forms() { ret void }
+  define void @absolute() { ret void }
+  define void @saturate() { ret void }
+...
+---
+# CHECK-LABEL: name: extend{{$}}
+# CHECK:       %0:vr128 = COPY $xmm0
+# CHECK-NEXT:  [[R:%[0-9]+]]:vr128 = VPMOVSXWDrr %0
+# CHECK-NEXT:  $xmm0 = COPY [[R]]
+name: extend
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VPUNPCKLWDrr %0, %0
+    %2:vr128 = VPSRADri %1, 16
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...
+---
+# CHECK-LABEL: name: extend_wide
+# CHECK:       %0:vr128 = COPY $xmm0
+# CHECK-NEXT:  [[R:%[0-9]+]]:vr256 = VPMOVSXBWYrr %0
+# CHECK-NEXT:  $ymm0 = COPY [[R]]
+name: extend_wide
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr256 = VPMOVZXBWYrr %0
+    %2:vr256 = VPSLLWYri %1, 8
+    %3:vr256 = VPSRAWYri %2, 8
+    $ymm0 = COPY %3
+    RET 0, $ymm0
+...
+---
+# Every number fits, so the pack only moves bytes.
+# CHECK-LABEL: name: pack_extended
+# CHECK:       %1:vr128 = COPY $xmm1
+# CHECK-NEXT:  [[R:%[0-9]+]]:vr128 = VPUNPCKLQDQrr %0, %1
+# CHECK-NEXT:  $xmm0 = COPY [[R]]
+name: pack_extended
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = VPMOVSXBWrr %0
+    %3:vr128 = VPMOVSXBWrr %1
+    %4:vr128 = VPACKSSWBrr %2, %3
+    $xmm0 = COPY %4
+    RET 0, $xmm0
+...
+---
+# CHECK-LABEL: name: minimum
+# CHECK:       %1:vr128 = COPY $xmm1
+# CHECK-NEXT:  [[R:%[0-9]+]]:vr128 = VPMINSDrr %0, %1
+# CHECK-NEXT:  $xmm0 = COPY [[R]]
+name: minimum
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = VPCMPGTDrr %0, %1
+    %3:vr128 = VBLENDVPSrrr %0, %1, %2
+    $xmm0 = COPY %3
+    RET 0, $xmm0
+...
+---
+# CHECK-LABEL: name: average
+# CHECK:       %1:vr256 = COPY $ymm1
+# CHECK-NEXT:  [[R:%[0-9]+]]:vr256 = VPAVGWYrr %0, %1
+# CHECK-NEXT:  $ymm0 = COPY [[R]]
+name: average
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = COPY $ymm1
+    %2:vr256 = VPORYrr %0, %1
+    %3:vr256 = VPXORYrr %0, %1
+    %4:vr256 = VPSRLWYri %3, 1
+    %5:vr256 = VPSUBWYrr %2, %4
+    $ymm0 = COPY %5
+    RET 0, $ymm0
+...
+---
+# CHECK-LABEL: name: all_forms
+# CHECK:       VPMOVSXBDrr %0
+# CHECK-NEXT:  VPMOVSXDQYrr %1
+# CHECK-NEXT:  VPMAXSWrr %0, %1
+# CHECK-NEXT:  VPAVGBrr %0, %1
+name: all_forms
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = VPMOVSXBDrr %0
+    %3:vr256 = VPMOVSXDQYrr %1
+    %4:vr128 = VPMAXSWrr %0, %1
+    %5:vr128 = VPAVGBrr %0, %1
+    $xmm0 = COPY %2
+    $ymm1 = COPY %3
+    $xmm2 = COPY %4
+    $xmm3 = COPY %5
+    RET 0, $xmm0, $ymm1, $xmm2, $xmm3
+...
+---
+# SSE2 only has the signed minimum and maximum of words.
+# SSE2:        sse2_forms: 4 instructions modelled, 0 blocks unsupported
+name: sse2_forms
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = PMAXSWrr %0, %1
+    %3:vr128 = PMINSWrr %2, %1
+    %4:vr128 = PAVGBrr %3, %1
+    %5:vr128 = PAVGWrr %4, %1
+    $xmm0 = COPY %5
+    RET 0, $xmm0
+...
+---
+# CHECK-LABEL: name: new_forms
+# CHECK:       VPADDSBrr
+# CHECK-NEXT:  VPSUBSWrr
+# CHECK-NEXT:  VPABSDrr
+# CHECK-NEXT:  VPMULLDrr
+# CHECK-NEXT:  VPSADBWYrr
+name: new_forms
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1, $ymm2
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr256 = COPY $ymm2
+    %3:vr128 = VPADDSBrr %0, %1
+    %4:vr128 = VPSUBSWrr %0, %1
+    %5:vr128 = VPABSDrr %0
+    %6:vr128 = VPMULLDrr %0, %1
+    %7:vr256 = VPSADBWYrr %2, %2
+    $xmm0 = COPY %3
+    $xmm1 = COPY %4
+    $xmm2 = COPY %5
+    $xmm3 = COPY %6
+    $ymm4 = COPY %7
+    RET 0, $xmm0, $xmm1, $xmm2, $xmm3, $ymm4
+...
+---
+# The absolute value of 16-bit numbers.
+# CHECK-LABEL: name: absolute
+# CHECK:       [[R:%[0-9]+]]:vr128 = VPABSWrr %0
+# CHECK-NEXT:  $xmm0 = COPY [[R]]
+name: absolute
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VPSRAWri %0, 15
+    %2:vr128 = VPXORrr %0, %1
+    %3:vr128 = VPSUBWrr %2, %1
+    $xmm0 = COPY %3
+    RET 0, $xmm0
+...
+---
+# A sum of two small numbers as 16-bit numbers, limited by the pack.
+# CHECK-LABEL: name: saturate
+# CHECK:       [[R:%[0-9]+]]:vr256 = VPADDSBYrr %1, %0
+# CHECK-NEXT:  $ymm0 = COPY [[R]]
+name: saturate
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = COPY $ymm1
+    %2:vr128 = COPY %0.sub_xmm
+    %3:vr256 = VPMOVSXBWYrr %2
+    %4:vr128 = VEXTRACTI128rri %0, 1
+    %5:vr256 = VPMOVSXBWYrr %4
+    %6:vr128 = COPY %1.sub_xmm
+    %7:vr256 = VPMOVSXBWYrr %6
+    %8:vr128 = VEXTRACTI128rri %1, 1
+    %9:vr256 = VPMOVSXBWYrr %8
+    %10:vr256 = VPADDWYrr %3, %7
+    %11:vr256 = VPADDWYrr %5, %9
+    %12:vr256 = VPACKSSWBYrr %10, %11
+    %13:vr256 = VPERMQYri %12, 216
+    $ymm0 = COPY %13
+    RET 0, $ymm0
+...

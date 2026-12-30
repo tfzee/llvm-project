@@ -1,0 +1,81 @@
+# RUN: superopt --mcpu=znver3 %s -o %t.mir --findings=%t.json
+# RUN: FileCheck %s < %t.json
+# RUN: FileCheck %s --check-prefix=OTHER < %t.mir
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @two_changes() { ret void }
+  define void @unchanged() { ret void }
+  define void @only_an_input() { ret void }
+  define void @newer_cpu() "target-features"="+avx512f" { ret void }
+...
+---
+# Both results change on their own. What both versions compute in the same way
+# is an input, and the one that stays is not mentioned.
+# CHECK: {"function":"two_changes","block":0,"width":128,"needs_facts":false,
+# CHECK-SAME: "old":{"formula":"{{[^"]*}} ^ {{[^"]*}}","operations":3,
+# CHECK-SAME: "new":{"formula":"shuffle64<{{[^"]*}}>({{a, b|b, a}})","operations":1,
+# CHECK-SAME: define <2 x i64> @old(<2 x i64> %a, <2 x i64> %b)
+# CHECK-NOT: unchanged
+name: two_changes
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1, $xmm2
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = COPY $xmm2
+    %3:vr128 = VPMADDWDrr %0, %2
+    %4:vr128 = VPSLLDQri %3, 8
+    %5:vr128 = VPSRLDQri %1, 8
+    %6:vr128 = VPXORrr %4, %5
+    $xmm0 = COPY %6
+    $xmm1 = COPY %3
+    RET 0, $xmm0, $xmm1
+...
+---
+name: unchanged
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = VPADDDrr %0, %1
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...
+---
+# The better version can be an input.
+# CHECK: {"function":"only_an_input",
+# CHECK-SAME: "new":{"formula":"a","operations":0,
+# CHECK-SAME: define i64 @new(i64 %a, <2 x i64> %b)
+name: only_an_input
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $xmm0
+    %0:gr64 = COPY $rdi
+    %1:vr128 = COPY $xmm0
+    %2:vr128 = VMOV64toPQIrr %0
+    %3:vr128 = VPUNPCKLQDQrr %2, %1
+    %4:gr64 = VMOVPQIto64rr %3
+    $rax = COPY %4
+    RET 0, $rax
+...
+---
+# This CPU cannot run it, so it is not ours to change.
+# OTHER: name: newer_cpu
+# OTHER: %1:vr512 = VPSLLDZri %0, 0
+# OTHER-NEXT: %2:vr512 = VPSLLDZri %1, 0
+name: newer_cpu
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $zmm0
+    %0:vr512 = COPY $zmm0
+    %1:vr512 = VPSLLDZri %0, 0
+    %2:vr512 = VPSLLDZri %1, 0
+    $zmm0 = COPY %2
+    RET 0, $zmm0
+...

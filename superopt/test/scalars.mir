@@ -1,0 +1,227 @@
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+# RUN: superopt --mcpu=znver3 --round-trip %s -o - | FileCheck %s --check-prefix=TRIP
+# RUN: superopt --mcpu=penryn --round-trip %s -o - | FileCheck %s --check-prefix=SSE
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @through_scalar() { ret void }
+  define void @back_to_scalar() { ret void }
+  define void @undefined_upper_bits() { ret void }
+  define void @lowest_element() { ret void }
+  define void @all_forms() { ret void }
+  define void @moved_bytes() { ret void }
+  define void @moved_bits() { ret void }
+  define void @overlapping_bytes() { ret void }
+  define void @also_used_elsewhere() { ret void }
+  define void @needs_flags() { ret void }
+...
+---
+# CHECK-LABEL: name: through_scalar
+# CHECK:       %1:vr128 = COPY $xmm1
+# CHECK-NEXT:  [[R:%[0-9]+]]:vr128 = VPBLENDDrri %0, %1, 4
+# CHECK-NEXT:  $xmm0 = COPY [[R]]
+name: through_scalar
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:gr32 = VPEXTRDrri %1, 2
+    %3:vr128 = VPINSRDrri %0, %2, 2
+    $xmm0 = COPY %3
+    RET 0, $xmm0
+...
+---
+# CHECK-LABEL: name: back_to_scalar
+# CHECK:       %2:vr128 = COPY $xmm0
+# CHECK-NEXT:  %4:gr32 = COPY %0
+# CHECK-NEXT:  %6:gr64 = COPY %1
+# CHECK-NEXT:  $eax = COPY %4
+# CHECK-NEXT:  $rdx = COPY %6
+name: back_to_scalar
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $edi, $rsi, $xmm0
+    %0:gr32 = COPY $edi
+    %1:gr64 = COPY $rsi
+    %2:vr128 = COPY $xmm0
+    %3:vr128 = VPINSRDrri %2, %0, 3
+    %4:gr32 = VPEXTRDrri %3, 3
+    %5:vr128 = VMOV64toPQIrr %1
+    %6:gr64 = VMOVPQIto64rr %5
+    $eax = COPY %4
+    $rdx = COPY %6
+    RET 0, $eax, $rdx
+...
+---
+# The model has the upper bits of %0 in %5. New code has to read them from there,
+# because it may depend on them.
+# TRIP-LABEL: name: undefined_upper_bits
+# TRIP:       [[V:%[0-9]+]]:vr128 = VMOVDI2PDIrr %0
+# TRIP-NEXT:  VPBROADCASTWrr [[V]]
+# TRIP-NEXT:  VPINSRDrri %1, %0, 0
+name: undefined_upper_bits
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $edi, $xmm0
+    %0:gr32 = COPY $edi
+    %1:vr128 = COPY $xmm0
+    %2:gr16 = COPY %0.sub_16bit
+    %3:gr32 = IMPLICIT_DEF
+    %4:gr32 = INSERT_SUBREG %3, %2, %subreg.sub_16bit
+    %5:vr128 = VMOVDI2PDIrr %4
+    %6:vr128 = VPBROADCASTWrr %5
+    %7:vr128 = VPINSRDrri %1, %0, 0
+    $xmm0 = COPY %7
+    $xmm1 = COPY %6
+    RET 0, $xmm0, $xmm1
+...
+---
+# CHECK-LABEL: name: lowest_element
+# CHECK:       %0:vr128 = COPY $xmm0
+# CHECK-NEXT:  VMOVPDI2DIrr %0
+# CHECK-NEXT:  VPEXTRBrri %0, 4
+# CHECK-NEXT:  $eax = COPY
+name: lowest_element
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VPSHUFDri %0, 1
+    %2:gr32 = VPEXTRDrri %1, 1
+    %3:gr32 = VPEXTRBrri %1, 0
+    $eax = COPY %2
+    $edx = COPY %3
+    RET 0, $eax, $edx
+...
+---
+# SSE-LABEL: name: all_forms
+# SSE:       %3:vr128 = MOVDI2PDIrr %0
+# SSE-NEXT:  %4:vr128 = MOV64toPQIrr %1
+# SSE-NEXT:  %5:gr32 = MOVPDI2DIrr %2
+# SSE-NEXT:  %6:gr64 = MOVPQIto64rr %2
+# SSE-NEXT:  %7:gr32 = PEXTRBrri %2, 1
+# SSE-NEXT:  %8:gr32 = PEXTRWrri %2, 2
+# SSE-NEXT:  %9:gr32 = PEXTRDrri %2, 3
+# SSE-NEXT:  %10:gr64 = PEXTRQrri %2, 1
+# SSE-NEXT:  %11:gr32 = PEXTRDrri %2, 1
+name: all_forms
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $edi, $rsi, $xmm0
+    %0:gr32 = COPY $edi
+    %1:gr64 = COPY $rsi
+    %2:vr128 = COPY $xmm0
+    %3:vr128 = VMOVDI2PDIrr %0
+    %4:vr128 = VMOV64toPQIrr %1
+    %5:gr32 = VMOVPDI2DIrr %2
+    %6:gr64 = VMOVPQIto64rr %2
+    %7:gr32 = VPEXTRBrri %2, 1
+    %8:gr32 = VPEXTRWrri %2, 2
+    %9:gr32 = VPEXTRDrri %2, 3
+    %10:gr64 = VPEXTRQrri %2, 1
+    %11:gr32 = VEXTRACTPSrri %2, 1
+    $xmm0 = COPY %3
+    $xmm1 = COPY %4
+    $eax = COPY %5
+    $rcx = COPY %6
+    $edx = COPY %7
+    $esi = COPY %8
+    $edi = COPY %9
+    $r8 = COPY %10
+    $r9d = COPY %11
+    RET 0, $xmm0, $xmm1, $eax, $rcx, $edx, $esi, $edi, $r8, $r9d
+...
+---
+# The scalar instructions only move bytes, so a shuffle can do that.
+# TRIP-LABEL: name: moved_bytes
+# TRIP:       [[V:%[0-9]+]]:vr128 = VMOVDI2PDIrr %0
+# TRIP-NEXT:  VINSERTPSrri [[V]], [[V]], 28
+# TRIP-NEXT:  $xmm0 = COPY
+name: moved_bytes
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $edi
+    %0:gr32 = COPY $edi
+    %1:gr64 = SUBREG_TO_REG %0, %subreg.sub_32bit
+    %2:gr64 = IMPLICIT_DEF
+    %3:gr64 = INSERT_SUBREG %2, %0, %subreg.sub_32bit
+    %4:gr64 = SHL64ri %3, 32, implicit-def dead $eflags
+    %5:gr64 = OR64rr %4, %1, implicit-def dead $eflags
+    %6:vr128 = VMOV64toPQIrr %5
+    $xmm0 = COPY %6
+    RET 0, $xmm0
+...
+---
+# TRIP-LABEL: name: moved_bits
+# TRIP:       [[R:%[0-9]+]]:gr64 = SHR64ri
+# TRIP-NEXT:  VMOV64toPQIrr [[R]]
+name: moved_bits
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:gr64 = SHL64ri %0, 36, implicit-def dead $eflags
+    %2:gr64 = SHR64ri %1, 4, implicit-def dead $eflags
+    %3:vr128 = VMOV64toPQIrr %2
+    $xmm0 = COPY %3
+    RET 0, $xmm0
+...
+---
+# TRIP-LABEL: name: overlapping_bytes
+# TRIP:       [[R:%[0-9]+]]:gr64 = ADD64rr
+# TRIP-NEXT:  VMOV64toPQIrr [[R]]
+name: overlapping_bytes
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:gr64 = SHL64ri %0, 8, implicit-def dead $eflags
+    %2:gr64 = ADD64rr %1, %0, implicit-def dead $eflags
+    %3:vr128 = VMOV64toPQIrr %2
+    $xmm0 = COPY %3
+    RET 0, $xmm0
+...
+---
+# TRIP-LABEL: name: also_used_elsewhere
+# TRIP:       [[R:%[0-9]+]]:gr64 = SHR64ri
+# TRIP-NEXT:  VMOV64toPQIrr [[R]]
+name: also_used_elsewhere
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:gr64 = SHL64ri %0, 32, implicit-def dead $eflags
+    %2:gr64 = SHR64ri %1, 16, implicit-def dead $eflags
+    %3:vr128 = VMOV64toPQIrr %2
+    $xmm0 = COPY %3
+    $rax = COPY %2
+    RET 0, $xmm0, $rax
+...
+---
+# TRIP-LABEL: name: needs_flags
+# TRIP:       [[R:%[0-9]+]]:gr64 = SHR64ri
+# TRIP-NEXT:  VMOV64toPQIrr [[R]]
+name: needs_flags
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:gr64 = SHL64ri %0, 32, implicit-def dead $eflags
+    %2:gr64 = SHR64ri %1, 16, implicit-def $eflags
+    %3:vr128 = VMOV64toPQIrr %2
+    %4:gr8 = SETCCr 4, implicit $eflags
+    $xmm0 = COPY %3
+    $al = COPY %4
+    RET 0, $xmm0, $al
+...

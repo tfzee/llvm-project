@@ -1,0 +1,42 @@
+# https://github.com/llvm/llvm-project/issues/216906
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr216906() { ret void }
+...
+---
+# Shift and masks can be a part of the table. The positions are not constant.
+# CHECK-LABEL: name: pr216906{{$}}
+# CHECK:       %0:vr256 = COPY $ymm0
+# CHECK-NEXT:  %1:gr64 = COPY $rdi
+# CHECK-NOT:   {{VPAND|VPSRLW}}
+# CHECK:       VPSHUFBYrr {{%[0-9]+}}, %0
+# CHECK-NOT:   {{VPAND|VPSRLW}}
+# CHECK:       VPSHUFBYrr {{%[0-9]+}}, %0
+# CHECK-NOT:   {{VPAND|VPSRLW}}
+# CHECK:       RET 0
+name: pr216906
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<32 x i8> <i8 1, i8 16, i8 0, i8 0, i8 4, i8 64, i8 0, i8 0, i8 0, i8 0, i8 1, i8 16, i8 0, i8 0, i8 4, i8 64, i8 1, i8 16, i8 0, i8 0, i8 4, i8 64, i8 0, i8 0, i8 0, i8 0, i8 1, i8 16, i8 0, i8 0, i8 4, i8 64>'
+    alignment: 32
+  - id: 1
+    value: '<16 x i16> splat (i16 13107)'
+    alignment: 32
+body: |
+  bb.0:
+    liveins: $ymm0, $rdi
+    %0:vr256 = COPY $ymm0
+    %1:gr64 = COPY $rdi
+    %2:vr256 = VMOVAPSYrm $rip, 1, $noreg, %const.0, $noreg :: (load (s256) from constant-pool)
+    %3:vr256 = VPSHUFBYrr %2, %0
+    %4:vr256 = VMOVAPSYrm $rip, 1, $noreg, %const.1, $noreg :: (load (s256) from constant-pool)
+    %5:vr256 = VPANDYrr %3, %4
+    %6:vr256 = VPSRLWYri %3, 2
+    %7:vr256 = VPANDYrr %6, %4
+    VMOVAPSYmr %1, 1, $noreg, 0, $noreg, %5 :: (store (s256))
+    VMOVAPSYmr %1, 1, $noreg, 32, $noreg, %7 :: (store (s256))
+    RET 0
+...

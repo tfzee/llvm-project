@@ -1,0 +1,32 @@
+# https://github.com/llvm/llvm-project/issues/196878
+# RUN: superopt --mcpu=znver5 %s -o - | FileCheck %s
+# We do not find this yet.
+# XFAIL: *
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr196878() { ret void }
+...
+---
+# The multiplication by a constant is a matrix, too. Then the inversion can be a
+# part of the immediate.
+# CHECK-LABEL: name: pr196878{{$}}
+# CHECK:       i64 -7656544403849075382{{\)?}}'
+# CHECK:       %0:vr128x = COPY $xmm0
+# CHECK-NEXT:  VGF2P8AFFINEQBZ128r{{.*}}, -1 ::
+# CHECK-NEXT:  $xmm0 = COPY
+name: pr196878
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> splat (i8 85)'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128x = COPY $xmm0
+    %1:vr128x = VGF2P8MULBZ128rm %0, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %2:vr128x = VPTERNLOGQZ128rri %1, %1, %1, 15
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...

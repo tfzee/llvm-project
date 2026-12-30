@@ -1,0 +1,35 @@
+# https://github.com/llvm/llvm-project/issues/181455
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr181455() { ret void }
+...
+---
+# The blend only reads sign bits. Saturating addition sets them if %2 > 9.
+# CHECK-LABEL: name: pr181455{{$}}
+# CHECK:       splat (i64 8536140394893047414)
+# CHECK:       %0:vr256 = COPY $ymm0
+# CHECK-NEXT:  %1:vr256 = COPY $ymm1
+# CHECK-NEXT:  %2:vr256 = COPY $ymm2
+# CHECK-NEXT:  [[S:%[0-9]+]]:vr256 = VPADDUSBYrm %2,
+# CHECK-NEXT:  VPBLENDVBYrrr %0, %1, [[S]]
+# CHECK-NEXT:  $ymm0 = COPY
+name: pr181455
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<32 x i8> splat (i8 10)'
+    alignment: 32
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1, $ymm2
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = COPY $ymm1
+    %2:vr256 = COPY $ymm2
+    %3:vr256 = VPMAXUBYrm %2, $rip, 1, $noreg, %const.0, $noreg :: (load (s256) from constant-pool)
+    %4:vr256 = VPCMPEQBYrr %2, %3
+    %5:vr256 = VPBLENDVBYrrr %0, %1, %4
+    $ymm0 = COPY %5
+    RET 0, $ymm0
+...

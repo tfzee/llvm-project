@@ -1,0 +1,151 @@
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+# RUN: superopt --mcpu=znver3 --verbose %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=STATS
+# RUN: superopt --mcpu=znver3 --round-trip --verbose %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=TRIP
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @base64(ptr %p) { ret void }
+  define void @base64_once(ptr %p) { ret void }
+  define void @base64_waits(ptr %p) { ret void }
+  define void @all_forms() { ret void }
+  define void @folded_load(ptr %p) { ret void }
+...
+---
+# Two shifts by different distances are one multiplication. Its factors are
+# loaded before the loop, and the result goes to memory, so it can wait.
+# CHECK-LABEL: name: base64{{$}}
+# CHECK:       bb.1:
+# CHECK-NOT:   VPBLENDW
+# CHECK-DAG:   VPMULHUWYr
+# CHECK-DAG:   VPMULLWYr
+# CHECK:       VPORYrr
+# CHECK-NOT:   VPBLENDW
+# CHECK:       bb.2:
+# STATS:       base64: 9 -> 5 operations
+name: base64
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<8 x i32> splat (i32 264305664)'
+    alignment: 32
+  - id: 1
+    value: '<8 x i32> splat (i32 4129776)'
+    alignment: 32
+body: |
+  bb.0:
+    liveins: $rdi, $esi
+    %0:gr64 = COPY $rdi
+    %1:gr32 = COPY $esi
+
+  bb.1:
+    successors: %bb.1(0x7c000000), %bb.2(0x04000000)
+    %2:gr32 = PHI %1, %bb.0, %3, %bb.1
+    %10:vr256 = VMOVDQUYrm %0, 1, $noreg, 0, $noreg :: (load (s256) from %ir.p, align 1)
+    %11:vr256 = VPANDYrm %10, $rip, 1, $noreg, %const.0, $noreg :: (load (s256) from constant-pool)
+    %12:vr256 = VPSRLWYri %10, 10
+    %13:vr256 = VPSRLWYri %11, 6
+    %14:vr256 = VPBLENDWYrri %12, %13, -86
+    %15:vr256 = VPANDYrm %10, $rip, 1, $noreg, %const.1, $noreg :: (load (s256) from constant-pool)
+    %16:vr256 = VPSLLWYri %15, 8
+    %17:vr256 = VPSLLWYri %15, 4
+    %18:vr256 = VPBLENDWYrri %17, %16, -86
+    %19:vr256 = VPORYrr %14, %18
+    VMOVDQUYmr %0, 1, $noreg, 0, $noreg, %19 :: (store (s256) into %ir.p, align 1)
+    %3:gr32 = DEC32r %2, implicit-def $eflags
+    JCC_1 %bb.1, 5, implicit $eflags
+
+  bb.2:
+    RET 0
+...
+---
+# Loading the factors would cost as much as they save.
+# CHECK-LABEL: name: base64_once
+# CHECK-NOT:   VPMUL
+# CHECK:       RET 0
+name: base64_once
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<8 x i32> splat (i32 264305664)'
+    alignment: 32
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %10:vr256 = VMOVDQUYrm %0, 1, $noreg, 0, $noreg :: (load (s256) from %ir.p, align 1)
+    %11:vr256 = VPANDYrm %10, $rip, 1, $noreg, %const.0, $noreg :: (load (s256) from constant-pool)
+    %12:vr256 = VPSRLWYri %10, 10
+    %13:vr256 = VPSRLWYri %11, 6
+    %14:vr256 = VPBLENDWYrri %12, %13, -86
+    VMOVDQUYmr %0, 1, $noreg, 0, $noreg, %14 :: (store (s256) into %ir.p, align 1)
+    RET 0
+...
+---
+# The next iteration needs the result, so every cycle counts.
+# CHECK-LABEL: name: base64_waits
+# CHECK-NOT:   VPMUL
+# CHECK:       RET 0
+name: base64_waits
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<8 x i32> splat (i32 264305664)'
+    alignment: 32
+body: |
+  bb.0:
+    liveins: $rdi, $esi, $ymm0
+    %0:gr64 = COPY $rdi
+    %1:gr32 = COPY $esi
+    %4:vr256 = COPY $ymm0
+
+  bb.1:
+    successors: %bb.1(0x7c000000), %bb.2(0x04000000)
+    %2:gr32 = PHI %1, %bb.0, %3, %bb.1
+    %10:vr256 = PHI %4, %bb.0, %14, %bb.1
+    %11:vr256 = VPANDYrm %10, $rip, 1, $noreg, %const.0, $noreg :: (load (s256) from constant-pool)
+    %12:vr256 = VPSRLWYri %10, 10
+    %13:vr256 = VPSRLWYri %11, 6
+    %14:vr256 = VPBLENDWYrri %12, %13, -86
+    %3:gr32 = DEC32r %2, implicit-def $eflags
+    JCC_1 %bb.1, 5, implicit $eflags
+
+  bb.2:
+    VMOVDQUYmr %0, 1, $noreg, 0, $noreg, %14 :: (store (s256) into %ir.p, align 1)
+    RET 0
+...
+---
+# TRIP: all_forms: 5 instructions modelled
+name: all_forms
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1, $xmm2
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = COPY $xmm2
+    %3:vr128 = VPMULLWrr %0, %1
+    %4:vr128 = VPMULHUWrr %3, %1
+    %5:vr128 = VPMADDWDrr %4, %1
+    %6:vr128 = VPMADDUBSWrr %5, %1
+    %7:vr128 = VPBLENDVBrrr %6, %1, %2
+    $xmm0 = COPY %7
+    RET 0, $xmm0
+...
+---
+# The mask is the sign of %1, which VPBLENDVB reads itself. The load is part of
+# the instruction before and after.
+# CHECK-LABEL: name: folded_load
+# CHECK:       VPBLENDVBrmr {{%[0-9]+}}, %0, 1, $noreg, 0, $noreg, %1
+name: folded_load
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $xmm0
+    %0:gr64 = COPY $rdi
+    %1:vr128 = COPY $xmm0
+    %2:vr128 = V_SET0
+    %3:vr128 = VPCMPGTBrr %2, %1
+    %4:vr128 = VPANDrm %3, %0, 1, $noreg, 0, $noreg :: (load (s128) from %ir.p)
+    $xmm0 = COPY %4
+    RET 0, $xmm0
+...

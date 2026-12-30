@@ -1,0 +1,35 @@
+# https://github.com/llvm/llvm-project/issues/134768
+# RUN: superopt --mcpu=znver5 %s -o - | FileCheck %s
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr134768() { ret void }
+...
+---
+# %0 & ~(%1 & ~%2) & ~%3 & ~%4 has five inputs, so two ternary operations are
+# enough.
+# CHECK-LABEL: name: pr134768{{$}}
+# CHECK:       %0:vr512 = COPY $zmm0
+# CHECK-NEXT:  %1:vr512 = COPY $zmm1
+# CHECK-NEXT:  %2:vr512 = COPY $zmm2
+# CHECK-NEXT:  %3:vr512 = COPY $zmm3
+# CHECK-NEXT:  %4:vr512 = COPY $zmm4
+# CHECK-NEXT:  VPTERNLOG{{[DQ]}}Zrri
+# CHECK-NEXT:  VPTERNLOG{{[DQ]}}Zrri
+# CHECK-NEXT:  $zmm0 = COPY
+name: pr134768
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $zmm0, $zmm1, $zmm2, $zmm3, $zmm4
+    %0:vr512 = COPY $zmm0
+    %1:vr512 = COPY $zmm1
+    %2:vr512 = COPY $zmm2
+    %3:vr512 = COPY $zmm3
+    %4:vr512 = COPY $zmm4
+    %5:vr512 = VPANDNQZrr %2, %1
+    %6:vr512 = VPORQZrr %4, %3
+    %7:vr512 = VPTERNLOGQZrri %6, %5, %0, 2
+    $zmm0 = COPY %7
+    RET 0, $zmm0
+...

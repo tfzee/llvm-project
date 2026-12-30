@@ -1,0 +1,35 @@
+# https://github.com/llvm/llvm-project/issues/191327
+# RUN: superopt --mcpu=znver5 %s -o - | FileCheck %s
+# We do not find this yet.
+# XFAIL: *
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr191327() { ret void }
+...
+---
+# An OR with a constant before GF2P8AFFINEQB can be a part of its matrix and its
+# immediate.
+# CHECK-LABEL: name: pr191327{{$}}
+# CHECK:       i64 -9205322385253728256{{\)?}}'
+# CHECK:       %0:vr128x = COPY $xmm0
+# CHECK-NEXT:  VGF2P8AFFINEQBZ128r{{.*}}, -16 ::
+# CHECK-NEXT:  $xmm0 = COPY
+name: pr191327
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> splat (i8 15)'
+    alignment: 16
+  - id: 1
+    value: '<16 x i8> <i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128, i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128x = COPY $xmm0
+    %1:vr128x = VPORQZ128rm %0, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %2:vr128x = VGF2P8AFFINEQBZ128rmi %1, $rip, 1, $noreg, %const.1, $noreg, 0 :: (load (s128) from constant-pool)
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...

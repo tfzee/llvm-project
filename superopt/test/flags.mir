@@ -1,0 +1,126 @@
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @zero_to_carry() { ret void }
+  define void @carry_to_zero() { ret void }
+  define void @branch() { ret void }
+  define void @signs_of_words() { ret void }
+  define void @other_bits() { ret void }
+...
+---
+# If the other flag has the answer, everything that reads it has to change, but
+# nothing after the next instruction that sets flags.
+# CHECK-LABEL: name: zero_to_carry
+# CHECK:       VPTESTYrr %0, %1, implicit-def $eflags
+# CHECK-NEXT:  SETCCr 2, implicit $eflags
+# CHECK-NEXT:  SETCCr 3, implicit $eflags
+# CHECK-NEXT:  CMOV32rr %2, %3, 2, implicit $eflags
+# CHECK-NEXT:  ADD32rr
+# CHECK-NEXT:  SETCCr 4, implicit $eflags
+name: zero_to_carry
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1, $edi, $esi
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = COPY $ymm1
+    %2:gr32 = COPY $edi
+    %3:gr32 = COPY $esi
+    %4:vr256 = VPANDNYrr %0, %1
+    VPTESTYrr %4, %4, implicit-def $eflags
+    %5:gr8 = SETCCr 4, implicit $eflags
+    %6:gr8 = SETCCr 5, implicit $eflags
+    %7:gr32 = CMOV32rr %2, %3, 4, implicit $eflags
+    %8:gr32 = ADD32rr %7, %7, implicit-def $eflags
+    %9:gr8 = SETCCr 4, implicit $eflags
+    $al = COPY %5
+    $cl = COPY %6
+    $dl = COPY %9
+    RET 0, $al, $cl, $dl
+...
+---
+# CHECK-LABEL: name: carry_to_zero
+# CHECK-NOT:   VPXOR
+# CHECK:       VPTESTrr {{%0, %1|%1, %0}}, implicit-def $eflags
+# CHECK-NEXT:  SETCCr 4, implicit $eflags
+# CHECK-NEXT:  SETCCr 5, implicit $eflags
+name: carry_to_zero
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = V_SETALLONES
+    %3:vr128 = VPXORrr %0, %2
+    VPTESTrr %3, %1, implicit-def $eflags
+    %4:gr8 = SETCCr 2, implicit $eflags
+    %5:gr8 = SETCCr 3, implicit $eflags
+    $al = COPY %4
+    $cl = COPY %5
+    RET 0, $al, $cl
+...
+---
+# CHECK-LABEL: name: branch
+# CHECK:       VPTESTrr %0, %1, implicit-def $eflags
+# CHECK-NEXT:  JCC_1 %bb.2, 3, implicit $eflags
+name: branch
+tracksRegLiveness: true
+body: |
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = VPANDNrr %0, %1
+    VPTESTrr %2, %2, implicit-def $eflags
+    JCC_1 %bb.2, 5, implicit $eflags
+
+  bb.1:
+    RET 0
+
+  bb.2:
+    RET 0
+...
+---
+# There is no test for the signs of 16-bit elements, so the mask stays.
+# CHECK-LABEL: name: signs_of_words
+# CHECK:       VPTESTrm %0, $rip
+# CHECK-NEXT:  SETCCr 4
+name: signs_of_words
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<8 x i16> splat (i16 -32768)'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    VPTESTrm %0, $rip, 1, $noreg, %const.0, $noreg, implicit-def $eflags :: (load (s128) from constant-pool)
+    %1:gr8 = SETCCr 4, implicit $eflags
+    $al = COPY %1
+    RET 0, $al
+...
+---
+# One more bit than the signs.
+# CHECK-LABEL: name: other_bits
+# CHECK-NOT:   VTESTP
+# CHECK:       VPTEST
+# CHECK-NEXT:  SETCCr 4
+name: other_bits
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<4 x i32> <i32 -2147483648, i32 -2147483648, i32 -2147483647, i32 -2147483648>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    VPTESTrm %0, $rip, 1, $noreg, %const.0, $noreg, implicit-def $eflags :: (load (s128) from constant-pool)
+    %1:gr8 = SETCCr 4, implicit $eflags
+    $al = COPY %1
+    RET 0, $al
+...

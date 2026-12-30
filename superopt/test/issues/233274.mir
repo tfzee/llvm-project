@@ -1,0 +1,56 @@
+# https://github.com/llvm/llvm-project/issues/233274
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr233274() { ret void }
+...
+---
+# A mask of 16-bit elements is packed into bytes in one block, and unpacked in every
+# iteration of the loop. All masks can stay as they are.
+# CHECK-LABEL: name: pr233274{{$}}
+# CHECK:       VPCMPGTWYrr
+# CHECK-NOT:   {{VPACKSSWB|VPMOVSXBW}}
+# CHECK:       bb.1:
+# CHECK-NOT:   {{VPACKSSWB|VPMOVSXBW}}
+# CHECK:       bb.2:
+name: pr233274
+tracksRegLiveness: true
+body: |
+  bb.0:
+    successors: %bb.1(0x80000000)
+    liveins: $rdi, $rsi, $ymm0, $ymm1, $ymm2
+    %0:gr64 = COPY $rdi
+    %1:gr64 = COPY $rsi
+    %2:vr256 = COPY $ymm0
+    %3:vr256 = COPY $ymm1
+    %4:vr256 = COPY $ymm2
+    %5:vr256 = VPCMPGTWYrr %2, %3
+    %6:vr256 = VPCMPGTWYrr %3, %4
+    %7:vr256 = VPANDYrr %5, %6
+    %8:vr128 = VEXTRACTI128rri %7, 1
+    %9:vr128 = COPY %7.sub_xmm
+    %10:vr128 = VPACKSSWBrr %9, %8
+
+  bb.1:
+    successors: %bb.2(0x04000000), %bb.1(0x7c000000)
+    %11:gr64 = PHI %0, %bb.0, %22, %bb.1
+    %12:gr64 = PHI %1, %bb.0, %23, %bb.1
+    %13:vr256 = VMOVAPSYrm %11, 1, $noreg, 0, $noreg :: (load (s256))
+    %14:vr256 = COPY %13
+    %15:vr256 = VPCMPGTWYrr %14, %2
+    %16:vr128 = VEXTRACTI128rri %15, 1
+    %17:vr128 = COPY %15.sub_xmm
+    %18:vr128 = VPACKSSWBrr %17, %16
+    %19:vr128 = VPANDrr %10, %18
+    %20:vr256 = VPMOVSXBWYrr %19
+    %21:vr256 = VPANDYrr %20, %14
+    VMOVAPSYmr %11, 1, $noreg, 0, $noreg, %21 :: (store (s256))
+    %22:gr64 = ADD64ri32 %11, 32, implicit-def dead $eflags
+    %23:gr64 = DEC64r %12, implicit-def $eflags
+    JCC_1 %bb.1, 5, implicit $eflags
+    JMP_1 %bb.2
+
+  bb.2:
+    RET 0
+...

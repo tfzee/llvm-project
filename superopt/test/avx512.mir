@@ -1,0 +1,493 @@
+# RUN: superopt --mcpu=znver5 %s -o - | FileCheck %s --check-prefixes=CHECK,ZNVER5
+# RUN: superopt --mcpu=znver4 %s -o - | FileCheck %s --check-prefixes=CHECK,ZNVER4
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @majority() { ret void }
+  define void @not_zero() { ret void }
+  define void @masked_add() { ret void }
+  define void @inverted() { ret void }
+  define void @unsigned_greater() { ret void }
+  define void @reverse_zmm() { ret void }
+  define void @two_sources() { ret void }
+  define void @mask_logic() { ret void }
+  define void @permute_twice() { ret void }
+  define void @rotate() { ret void }
+  define void @rotate_right() { ret void }
+  define void @rotate_bytes() { ret void }
+  define void @truncate() { ret void }
+  define void @broadcast_number() { ret void }
+  define void @broadcast_low_half() { ret void }
+  define void @shift_low_half() { ret void }
+  define void @broadcast_pairs() { ret void }
+  define void @insert_quarter() { ret void }
+  define void @upper_half() { ret void }
+  define void @zeroing_permute() { ret void }
+  define void @mask_of_constant() { ret void }
+  define void @mask_to_vector() { ret void }
+  define void @number_through_copy() { ret void }
+...
+---
+# Instructions of AVX2 become one ternary operation, also for xmm16 and above.
+# CHECK-LABEL: name: majority{{$}}
+# CHECK: %{{[0-9]+}}:vr256x = VPTERNLOG{{[DQ]}}Z256rri {{.*}}, {{.*}}, {{.*}}, {{-?[0-9]+}}
+# CHECK-NOT: VP
+# CHECK: RET
+name: majority
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm16, $ymm17, $ymm18
+    %0:vr256x = COPY $ymm16
+    %1:vr256x = COPY $ymm17
+    %2:vr256x = COPY $ymm18
+    %3:vr256x = VPANDQZ256rr %0, %1
+    %4:vr256x = VPXORQZ256rr %0, %1
+    %5:vr256x = VPANDQZ256rr %4, %2
+    %6:vr256x = VPORQZ256rr %3, %5
+    $ymm16 = COPY %6
+    RET 0, $ymm16
+...
+---
+# An inverted comparison is one with another predicate.
+# CHECK-LABEL: name: not_zero{{$}}
+# CHECK: VPTESTMDZrr
+# CHECK-NOT: VP{{(XOR|TERNLOG)}}
+# CHECK: RET
+name: not_zero
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $zmm0
+    %0:vr512 = COPY $zmm0
+    %1:vr128x = AVX512_128_SET0
+    %2:vr512 = SUBREG_TO_REG %1, %subreg.sub_xmm
+    %3:vk16 = VPCMPEQDZrr %0, %2
+    %4:vk16 = KNOTWkk %3
+    %5:vr512 = VPMOVM2DZrk %4
+    $zmm0 = COPY %5
+    RET 0, $zmm0
+...
+---
+# A blend and the operation in front of it are one masked instruction.
+# CHECK-LABEL: name: masked_add{{$}}
+# CHECK: [[K:%[0-9]+]]:vk16wm = VPCMPGTDZrr
+# CHECK: VPADDDZrrk %{{[0-9]+}}, {{.*}}[[K]]
+# CHECK-NOT: VP
+# CHECK: RET
+name: masked_add
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $zmm0, $zmm1, $zmm2
+    %0:vr512 = COPY $zmm0
+    %1:vr512 = COPY $zmm1
+    %2:vr512 = COPY $zmm2
+    %3:vk16wm = VPCMPGTDZrr %0, %1
+    %4:vr512 = VPADDDZrr %0, %1
+    %5:vr512 = VPADDDZrr %4, %2
+    %6:vr512 = VPSUBDZrr %5, %2
+    %7:vr512 = VPBLENDMDZrrk %3, %2, %6
+    $zmm0 = COPY %7
+    RET 0, $zmm0
+...
+---
+# CHECK-LABEL: name: inverted{{$}}
+# CHECK-NOT: KNOT
+# CHECK: RET
+name: inverted
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1, $ymm2
+    %0:vr256x = COPY $ymm0
+    %1:vr256x = COPY $ymm1
+    %2:vr256x = COPY $ymm2
+    %3:vk32 = VPCMPGTBZ256rr %0, %1
+    %4:vk32wm = KNOTDkk %3
+    %5:vr256x = VPADDBZ256rrk %2, %4, %0, %1
+    $ymm0 = COPY %5
+    RET 0, $ymm0
+...
+---
+# Without AVX-512, this needs two instructions.
+# CHECK-LABEL: name: unsigned_greater{{$}}
+# CHECK: VPCMPUBZ256rri
+# CHECK-NOT: VPMINUB
+# CHECK-NOT: VPCMPEQB
+# CHECK: RET
+name: unsigned_greater
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1, $ymm2
+    %0:vr256x = COPY $ymm0
+    %1:vr256x = COPY $ymm1
+    %2:vr256x = COPY $ymm2
+    %3:vr256x = VPMINUBZ256rr %0, %1
+    %4:vk32wm = VPCMPEQBZ256rr %3, %0
+    %5:vr256x = VPADDBZ256rrk %2, %4, %0, %1
+    $ymm0 = COPY %5
+    RET 0, $ymm0
+...
+---
+# Three shuffles of 512 bits are two.
+# CHECK-LABEL: name: reverse_zmm{{$}}
+# CHECK: VPSHUFDZri
+# CHECK-NEXT: VSHUFI64X2Zrri
+# CHECK-NEXT: $zmm0
+# CHECK: RET
+name: reverse_zmm
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $zmm0
+    %0:vr512 = COPY $zmm0
+    %1:vr512 = VPSHUFDZri %0, 27
+    %2:vr512 = VPERMQZri %1, 78
+    %3:vr512 = VSHUFI64X2Zrri %2, %2, 78
+    $zmm0 = COPY %3
+    RET 0, $zmm0
+...
+---
+# Three shuffles replace five.
+# CHECK-LABEL: name: two_sources{{$}}
+# CHECK-COUNT-3: VP{{(SHUF|ERM|UNPCK)}}
+# CHECK-NOT: VP{{(SHUF|ERM|UNPCK)}}
+# CHECK: RET
+name: two_sources
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1
+    %0:vr256x = COPY $ymm0
+    %1:vr256x = COPY $ymm1
+    %2:vr256x = VPSHUFLWZ256ri %0, 45
+    %3:vr256x = VPERMQZ256ri %2, 27
+    %4:vr256x = VPSHUFHWZ256ri %1, 114
+    %5:vr256x = VPERMQZ256ri %4, 57
+    %6:vr256x = VPUNPCKLWDZ256rr %3, %5
+    $ymm0 = COPY %6
+    RET 0, $ymm0
+...
+---
+# A comparison with a mask does not need the AND. But it has to wait for the
+# other one, and we know that this takes long on Zen 4.
+# CHECK-LABEL: name: mask_logic{{$}}
+# ZNVER5-NOT: KAND
+# ZNVER4: KAND
+# CHECK: RET
+name: mask_logic
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $zmm0, $zmm1, $zmm2
+    %0:vr512 = COPY $zmm0
+    %1:vr512 = COPY $zmm1
+    %2:vr512 = COPY $zmm2
+    %3:vk64 = VPCMPGTBZrr %0, %1
+    %4:vk64 = VPCMPGTBZrr %1, %2
+    %5:vk64wm = KANDQkk %3, %4
+    %6:vr512 = VPADDBZrrk %2, %5, %0, %1
+    $zmm0 = COPY %6
+    RET 0, $zmm0
+...
+---
+# A shuffle after a permute of two vectors only changes the positions.
+# CHECK-LABEL: name: permute_twice{{$}}
+# CHECK: VPERM{{[TI]}}2{{[BWD]}}Z256r
+# CHECK-NOT: VPSHUF
+# CHECK-NOT: VPERMQ
+# CHECK: RET
+name: permute_twice
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<8 x i32> <i32 3, i32 9, i32 12, i32 6, i32 15, i32 0, i32 10, i32 5>'
+    alignment: 32
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1
+    %0:vr256x = COPY $ymm0
+    %1:vr256x = COPY $ymm1
+    %2:vr256x = VMOVDQA64Z256rm $rip, 1, $noreg, %const.0, $noreg :: (load (s256) from constant-pool)
+    %3:vr256x = VPERMT2DZ256rr %0, %2, %1
+    %4:vr256x = VPSHUFDZ256ri %3, 27
+    %5:vr256x = VPERMQZ256ri %4, 78
+    $ymm0 = COPY %5
+    RET 0, $ymm0
+...
+---
+# Two shifts and an OR are a rotate.
+# CHECK-LABEL: name: rotate{{$}}
+# CHECK: VPROLDZ128ri %{{[0-9]+}}, 7
+# CHECK-NOT: VP
+# CHECK: RET
+name: rotate
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128x = COPY $xmm0
+    %1:vr128x = VPSLLDZ128ri %0, 7
+    %2:vr128x = VPSRLDZ128ri %0, 25
+    %3:vr128x = VPORQZ128rr %1, %2
+    $xmm0 = COPY %3
+    RET 0, $xmm0
+...
+---
+# Two rotates are one.
+# CHECK-LABEL: name: rotate_right{{$}}
+# CHECK: VPROLQZ256ri %{{[0-9]+}}, 13
+# CHECK-NOT: VP
+# CHECK: RET
+name: rotate_right
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0
+    %0:vr256x = COPY $ymm0
+    %1:vr256x = VPRORQZ256ri %0, 20
+    %2:vr256x = VPROLQZ256ri %1, 33
+    $ymm0 = COPY %2
+    RET 0, $ymm0
+...
+---
+# By whole bytes, it is a shuffle like others.
+# CHECK-LABEL: name: rotate_bytes{{$}}
+# CHECK-NOT: VPROL
+# CHECK-NOT: VPSHUF
+# CHECK: [[R:%[0-9]+]]:vr128x = COPY %0
+# CHECK-NEXT: $xmm0 = COPY [[R]]
+# CHECK: RET
+name: rotate_bytes
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128x = COPY $xmm0
+    %1:vr128x = VPROLDZ128ri %0, 16
+    %2:vr128x = VPSHUFLWZ128ri %1, 177
+    %3:vr128x = VPSHUFHWZ128ri %2, 177
+    $xmm0 = COPY %3
+    RET 0, $xmm0
+...
+---
+# The low halves of all elements are one instruction.
+# CHECK-LABEL: name: truncate{{$}}
+# CHECK: VPMOVDWZ256rr %0
+# CHECK-NOT: VP
+# CHECK: RET
+name: truncate
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0
+    %0:vr256x = COPY $ymm0
+    %1:vr256x = VPSLLDZ256ri %0, 16
+    %2:vr256x = VPSRLDZ256ri %1, 16
+    %3:vr256x = VPACKUSDWZ256rr %2, %2
+    %4:vr256x = VPERMQZ256ri %3, 8
+    %5:vr128x = COPY %4.sub_xmm
+    $xmm0 = COPY %5
+    RET 0, $xmm0
+...
+---
+# A shuffle of equal elements does nothing.
+# CHECK-LABEL: name: broadcast_number{{$}}
+# CHECK: VPBROADCASTDrZ256rr
+# CHECK-NOT: VP
+# CHECK: RET
+name: broadcast_number
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $edi
+    %0:gr32 = COPY $edi
+    %1:vr256x = VPBROADCASTDrZ256rr %0
+    %2:vr256x = VPSHUFDZ256ri %1, 27
+    $ymm0 = COPY %2
+    RET 0, $ymm0
+...
+---
+# The number can be the lower part of a register, and still be read again.
+# CHECK-LABEL: name: broadcast_low_half{{$}}
+# CHECK: [[R:%[0-9]+]]:gr32 = COPY %0.sub_32bit
+# CHECK-NEXT: VPBROADCASTDrZ256rr [[R]]
+# CHECK-NOT: VP
+# CHECK: RET
+name: broadcast_low_half
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:vr128x = VMOV64toPQIZrr %0
+    %2:vr256x = VPBROADCASTDZ256rr %1
+    %3:vr256x = VPSHUFDZ256ri %2, 27
+    $ymm0 = COPY %3
+    RET 0, $ymm0
+...
+---
+# A shift of the lower half of a register.
+# CHECK-LABEL: name: shift_low_half{{$}}
+# CHECK: VPSRLD{{.*}}sub_xmm
+# CHECK-NOT: VP
+# CHECK: RET
+name: shift_low_half
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0
+    %0:vr256x = COPY $ymm0
+    %1:vr128x = VPSRLDZ128ri %0.sub_xmm, 16
+    %2:vr128x = VPSHUFDZ128ri %1, 27
+    %3:vr128x = VPSHUFDZ128ri %2, 27
+    $xmm0 = COPY %3
+    RET 0, $xmm0
+...
+---
+# All of the register is filled, not only the lower half.
+# CHECK-LABEL: name: broadcast_pairs{{$}}
+# CHECK: [[R:%[0-9]+]]:vr256x = {{VPBROADCASTQZ256rr|VBROADCASTSDZ256rr}} %0
+# CHECK-NEXT: $ymm0 = COPY [[R]]
+name: broadcast_pairs
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128x = COPY $xmm0
+    %1:vr512 = VBROADCASTF32X2Zrr %0
+    %2:vr256x = VEXTRACTF64X4Zrri %1, 1
+    $ymm0 = COPY %2
+    RET 0, $ymm0
+...
+---
+# The upper half comes from the first operand.
+# CHECK-LABEL: name: insert_quarter{{$}}
+# CHECK: [[R:%[0-9]+]]:vr256x = VEXTRACT{{[IF]}}64X4Zrri %0, 1
+# CHECK-NEXT: $ymm0 = COPY [[R]]
+name: insert_quarter
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $zmm0, $xmm1
+    %0:vr512 = COPY $zmm0
+    %1:vr128x = COPY $xmm1
+    %2:vr512 = VINSERTF64X2Zrri %0, %1, 1
+    %3:vr256x = VEXTRACTF64X4Zrri %2, 1
+    $ymm0 = COPY %3
+    RET 0, $ymm0
+...
+---
+# LLVM thinks that the form for 512 bits is faster, which is wrong.
+# CHECK-LABEL: name: upper_half{{$}}
+# CHECK-NOT: VEXTRACT{{.*}}Zrri
+# CHECK: {{VPERM2I128rri|Z256rri}} %0
+# CHECK: RET
+name: upper_half
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0
+    %0:vr256x = COPY $ymm0
+    %1:vr256x = VPERMQZ256ri %0, 78
+    %2:vr128x = COPY %1.sub_xmm
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...
+---
+# Elements without a mask bit are zero, also if the instruction overwrites an
+# operand.
+# CHECK-LABEL: name: zeroing_permute{{$}}
+# CHECK: {{(VPERMT2D|VMOVDQA32)}}Z256rrkz
+# CHECK-NOT: VP
+# CHECK: RET
+name: zeroing_permute
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1, $ymm2, $k1
+    %0:vr256x = COPY $ymm0
+    %1:vr256x = COPY $ymm1
+    %2:vr256x = COPY $ymm2
+    %3:vk8wm = COPY $k1
+    %4:vr256x = VPERMT2DZ256rrkz %0, %3, %1, %2
+    %5:vr256x = VPSHUFDZ256ri %4, 27
+    %6:vr256x = VPSHUFDZ256ri %5, 27
+    $ymm0 = COPY %6
+    RET 0, $ymm0
+...
+---
+# A comparison into a mask needs the constant in a register, also if the old one
+# for a vector had it in memory.
+# CHECK-LABEL: name: mask_of_constant{{$}}
+# ZNVER5: VPCMPWZ256rmi %0, {{.*}}%const
+# ZNVER5: VPMINUWZ256rrkz
+# CHECK: RET
+name: mask_of_constant
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i16> splat (i16 -10240)'
+    alignment: 32
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = COPY $ymm1
+    %2:vr256 = VPSHUFDYri %1, 27
+    %3:vr256 = VPSHUFDYri %2, 27
+    %4:vr256 = VPCMPEQWYrm %0, $rip, 1, $noreg, %const.0, $noreg :: (load (s256) from constant-pool)
+    %5:vr256 = VPMINUWYrr %3, %0
+    %6:vr256 = VPANDNYrr %4, %5
+    $ymm0 = COPY %6
+    RET 0, $ymm0
+...
+---
+# The new comparison is for elements of the size that the next instruction needs.
+# So we can read that one now, and it was an unknown value before.
+# CHECK-LABEL: name: mask_to_vector{{$}}
+# CHECK-NOT: VPCMPUQ
+# CHECK: VPSRLD
+# CHECK: RET
+name: mask_to_vector
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<2 x i64> <i64 0, i64 4294967295>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:vr128 = VPBROADCASTQrZ128rr %0
+    %2:vr128 = AVX512_128_SET0
+    %3:vr128 = VPBLENDDrri %1, %2, 2
+    %4:vk2 = VPCMPUQZ128rmi %3, $rip, 1, $noreg, %const.0, $noreg, 6 :: (load (s128) from constant-pool)
+    %5:vk4 = COPY %4
+    %6:vr128x = VPMOVM2DZ128rk %5
+    %7:vr128x = VPSRLDZ128ri %6, 31
+    $xmm0 = COPY %7
+    RET 0, $xmm0
+...
+---
+# Broadcasts read the whole register behind a copy, and the old code only half.
+# CHECK-LABEL: name: number_through_copy{{$}}
+# CHECK: VPBROADCASTDrZ256rr
+# CHECK-NOT: VPERM
+# CHECK: RET
+name: number_through_copy
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:gr32 = COPY %0.sub_32bit
+    %2:vr128x = VMOVDI2PDIZrr %1
+    %3:vr256x = VPBROADCASTDZ256rr %2
+    %4:vr256x = VPSRLDZ256ri %3, 3
+    %5:vr256x = VPSRLDZ256ri %4, 4
+    $ymm0 = COPY %5
+    RET 0, $ymm0
+...

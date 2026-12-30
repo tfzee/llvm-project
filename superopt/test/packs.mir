@@ -1,0 +1,118 @@
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+# RUN: superopt --mcpu=x86-64 --round-trip --verbose %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=SSE2
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @comparisons() { ret void }
+  define void @signs() { ret void }
+  define void @pack_and_unpack() { ret void }
+  define void @saturates() { ret void }
+  define void @loads(ptr %p) { ret void }
+  define void @unsigned_words() { ret void }
+...
+---
+# Both only move bytes that are all the same.
+# CHECK-LABEL: name: comparisons
+# CHECK:       [[R:%[0-9]+]]:vr128 = VPCMPEQWrr %0, %1
+# CHECK-NEXT:  $xmm0 = COPY [[R]]
+# SSE2:        comparisons: 3 instructions modelled
+name: comparisons
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = VPCMPEQWrr %0, %1
+    %3:vr128 = VPACKSSWBrr %2, %2
+    %4:vr128 = VPUNPCKLBWrr %3, %3
+    $xmm0 = COPY %4
+    RET 0, $xmm0
+...
+---
+# Limiting a number does not change its sign.
+# CHECK-LABEL: name: signs
+# CHECK:       %1:vr128 = COPY $xmm1
+# CHECK-NEXT:  [[P:%[0-9]+]]:vr128 = VPACKSSWBrr %0, %1
+# CHECK-NEXT:  VPMOVMSKBrr [[P]]
+name: signs
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = VPSRAWri %0, 15
+    %3:vr128 = VPSRAWri %1, 15
+    %4:vr128 = VPACKSSWBrr %2, %3
+    %5:gr32 = VPMOVMSKBrr %4
+    $eax = COPY %5
+    RET 0, $eax
+...
+---
+# CHECK-LABEL: name: pack_and_unpack
+# CHECK:       %0:vr128 = COPY $xmm0
+# CHECK-NEXT:  VPSHUFDri %0, 68
+# CHECK-NEXT:  $xmm0 = COPY
+name: pack_and_unpack
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VPMOVZXBWrr %0
+    %2:vr128 = VPACKUSWBrr %1, %1
+    %3:vr128 = VPUNPCKLQDQrr %2, %2
+    $xmm0 = COPY %3
+    RET 0, $xmm0
+...
+---
+# CHECK-LABEL: name: saturates
+# CHECK:       VPACKSSDWYrr %0, %1
+# CHECK-NEXT:  VPACKUSWBYrr %2, %2
+# CHECK-NEXT:  VPACKUSDWYrr %0, %1
+name: saturates
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = COPY $ymm1
+    %2:vr256 = VPACKSSDWYrr %0, %1
+    %3:vr256 = VPACKUSWBYrr %2, %2
+    %4:vr256 = VPACKUSDWYrr %0, %1
+    $ymm0 = COPY %3
+    $ymm1 = COPY %4
+    RET 0, $ymm0, $ymm1
+...
+---
+# CHECK-LABEL: name: loads
+# CHECK:       [[P:%[0-9]+]]:vr128 = VPACKSSWBrm %1, %0, 1, $noreg, 0, $noreg
+# CHECK-NEXT:  VPMOVMSKBrr [[P]]
+name: loads
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $xmm0
+    %0:gr64 = COPY $rdi
+    %1:vr128 = COPY $xmm0
+    %2:vr128 = VPSRAWri %1, 15
+    %3:vr128 = VPACKSSWBrm %2, %0, 1, $noreg, 0, $noreg :: (load (s128) from %ir.p)
+    %4:gr32 = VPMOVMSKBrr %3
+    $eax = COPY %4
+    RET 0, $eax
+...
+---
+# The only one that SSE2 does not have.
+# SSE2: unsigned_words: 0 instructions modelled, 1 blocks unsupported by the CPU
+name: unsigned_words
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = PACKUSDWrr %0, %1
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...

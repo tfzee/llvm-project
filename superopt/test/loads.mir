@@ -1,0 +1,144 @@
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @extend_part(ptr %p) { ret void }
+  define void @cleared(ptr %p) { ret void }
+  define void @repeated(ptr %p) { ret void }
+  define void @merged(ptr %p, ptr %q, ptr %r) { ret void }
+  define void @store_between(ptr %p, ptr %q, ptr %r) { ret void }
+  define void @still_large(ptr %p) { ret void }
+...
+---
+# The load stays a part of the instruction that extends the numbers, and the
+# mask does nothing.
+# CHECK-LABEL: name: extend_part
+# CHECK:       [[R:%[0-9]+]]:vr128 = VPMOVZXBWrm %0, 1, $noreg, 8, $noreg :: (load (s64)
+# CHECK-NEXT:  $xmm0 = COPY [[R]]
+name: extend_part
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:vr128 = VPMOVZXBWrm %0, 1, $noreg, 8, $noreg :: (load (s64) from %ir.p)
+    %2:vr128 = VPSLLWri %1, 8
+    %3:vr128 = VPSRLWri %2, 8
+    $xmm0 = COPY %3
+    RET 0, $xmm0
+...
+---
+# The upper half is already zero.
+# CHECK-LABEL: name: cleared
+# CHECK:       [[L:%[0-9]+]]:vr128 = VMOVQI2PQIrm
+# CHECK-NEXT:  [[R:%[0-9]+]]:vr128 = VPADDBrr [[L]], %1
+# CHECK-NEXT:  $xmm0 = COPY [[R]]
+name: cleared
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $xmm0
+    %0:gr64 = COPY $rdi
+    %1:vr128 = COPY $xmm0
+    %2:vr128 = VMOVQI2PQIrm %0, 1, $noreg, 0, $noreg :: (load (s64) from %ir.p)
+    %3:vr128 = VMOVZPQILo2PQIrr %2
+    %4:vr128 = VPADDBrr %3, %1
+    $xmm0 = COPY %4
+    RET 0, $xmm0
+...
+---
+# All elements are the same, so no shuffle of them changes anything.
+# CHECK-LABEL: name: repeated
+# CHECK:       [[L:%[0-9]+]]:vr128 = VPBROADCASTDrm
+# CHECK-NEXT:  [[R:%[0-9]+]]:vr128 = VPADDBrr {{(%1, \[\[L\]\])|(\[\[L\]\], %1)|%[0-9]+, %[0-9]+}}
+# CHECK-NEXT:  $xmm0 = COPY [[R]]
+name: repeated
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $xmm0
+    %0:gr64 = COPY $rdi
+    %1:vr128 = COPY $xmm0
+    %2:vr128 = VPBROADCASTDrm %0, 1, $noreg, 0, $noreg :: (load (s32) from %ir.p)
+    %3:vr128 = VPSHUFDri %2, 27
+    %4:vr128 = VPADDBrr %3, %1
+    $xmm0 = COPY %4
+    RET 0, $xmm0
+...
+---
+# The average of bytes, calculated with 16-bit numbers.
+# CHECK-LABEL: name: merged
+# CHECK:       %1:gr64 = COPY $rsi
+# CHECK-NEXT:  %2:gr64 = COPY $rdx
+# CHECK-NOT:   VPMOVZX
+# CHECK:       [[R:%[0-9]+]]:vr256 = VPAVGBYrr
+# CHECK-NEXT:  VMOVDQUYmr %2, 1, $noreg, 0, $noreg, [[R]]
+# CHECK-NEXT:  RET
+name: merged
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $rsi, $rdx
+    %0:gr64 = COPY $rdi
+    %1:gr64 = COPY $rsi
+    %2:gr64 = COPY $rdx
+    %3:vr256 = VPMOVZXBWYrm %0, 1, $noreg, 16, $noreg :: (load (s128) from %ir.p + 16, align 1)
+    %4:vr256 = VPMOVZXBWYrm %0, 1, $noreg, 0, $noreg :: (load (s128) from %ir.p, align 1)
+    %5:vr256 = VPMOVZXBWYrm %1, 1, $noreg, 0, $noreg :: (load (s128) from %ir.q, align 1)
+    %6:vr256 = VPMOVZXBWYrm %1, 1, $noreg, 16, $noreg :: (load (s128) from %ir.q + 16, align 1)
+    %7:vr256 = AVX2_SETALLONES
+    %8:vr256 = VPADDWYrr %4, %5
+    %9:vr256 = VPADDWYrr %3, %6
+    %10:vr256 = VPSUBWYrr %8, %7
+    %11:vr256 = VPSUBWYrr %9, %7
+    %12:vr256 = VPSRLWYri %10, 1
+    %13:vr256 = VPSRLWYri %11, 1
+    %14:vr256 = VPACKUSWBYrr %12, %13
+    %15:vr256 = VPERMQYri %14, 216
+    VMOVDQUYmr %2, 1, $noreg, 0, $noreg, %15 :: (store (s256) into %ir.r, align 1)
+    RET 0
+...
+---
+# The second part may be what the store writes.
+# CHECK-LABEL: name: store_between
+# CHECK:       (load (s128) from %ir.p, align 1)
+# CHECK-NEXT:  MOV8mi
+# CHECK:       (load (s128) from %ir.p + 16, align 1)
+name: store_between
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $rsi
+    %0:gr64 = COPY $rdi
+    %1:gr64 = COPY $rsi
+    %2:vr256 = VPMOVZXBWYrm %0, 1, $noreg, 0, $noreg :: (load (s128) from %ir.p, align 1)
+    MOV8mi %1, 1, $noreg, 0, $noreg, 7 :: (store (s8) into %ir.q)
+    %3:vr256 = VPMOVZXBWYrm %0, 1, $noreg, 16, $noreg :: (load (s128) from %ir.p + 16, align 1)
+    %4:vr256 = VPADDWYrr %2, %2
+    %5:vr256 = VPADDWYrr %3, %3
+    %6:vr256 = VPSRLWYri %4, 1
+    %7:vr256 = VPSRLWYri %5, 1
+    %8:vr256 = VPACKUSWBYrr %6, %7
+    %9:vr256 = VPERMQYri %8, 216
+    $ymm0 = COPY %9
+    RET 0, $ymm0
+...
+---
+# Nothing is gained here, so the loads stay as they are.
+# CHECK-LABEL: name: still_large
+# CHECK:       VPMOVZXBWYrm %0, 1, $noreg, 0, $noreg
+# CHECK-NEXT:  VPMOVZXBWYrm %0, 1, $noreg, 16, $noreg
+name: still_large
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:vr256 = VPMOVZXBWYrm %0, 1, $noreg, 0, $noreg :: (load (s128) from %ir.p, align 1)
+    %2:vr256 = VPMOVZXBWYrm %0, 1, $noreg, 16, $noreg :: (load (s128) from %ir.p + 16, align 1)
+    %3:vr256 = VPMULLWYrr %1, %1
+    %4:vr256 = VPMULLWYrr %2, %2
+    $ymm0 = COPY %3
+    $ymm1 = COPY %4
+    RET 0, $ymm0, $ymm1
+...

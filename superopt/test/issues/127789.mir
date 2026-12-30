@@ -1,0 +1,37 @@
+# https://github.com/llvm/llvm-project/issues/127789
+# RUN: superopt --mcpu=znver5 %s -o - | FileCheck %s
+# We do not find this yet.
+# XFAIL: *
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr127789() { ret void }
+...
+---
+# If the inversion comes first, the truncation can use the mask.
+# CHECK-LABEL: name: pr127789{{$}}
+# CHECK:       %0:gr32 = COPY $edi
+# CHECK-NEXT:  %1:vr512 = COPY $zmm0
+# CHECK:       VPTERNLOG{{[DQ]}}Zrri
+# CHECK-NOT:   VMOVDQU8Z256rrk
+# CHECK:       VPMOVWBZrrk
+# CHECK-NEXT:  $ymm0 = COPY
+name: pr127789
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<32 x i8> splat (i8 -4)'
+    alignment: 32
+body: |
+  bb.0:
+    liveins: $edi, $zmm0
+    %0:gr32 = COPY $edi
+    %1:vr512 = COPY $zmm0
+    %2:vr256x = VPMOVWBZrr %1
+    %3:vr256x = VPTERNLOGQZ256rri %2, %2, %2, 15
+    %4:vk32wm = COPY %0
+    %5:vr256x = VMOVDQA64Z256rm $rip, 1, $noreg, %const.0, $noreg :: (load (s256) from constant-pool)
+    %6:vr256x = VMOVDQU8Z256rrk %5, %4, %3
+    $ymm0 = COPY %6
+    RET 0, $ymm0
+...

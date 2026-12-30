@@ -1,0 +1,13 @@
+# The numbers of LLVM, and measured ones where it is wrong.
+RUN: superopt --costs --mcpu=znver4 | FileCheck %s
+RUN: superopt --costs --mcpu=znver3 | FileCheck %s --check-prefix=ZNVER3
+
+CHECK-DAG: {{^}}VEXTRACTI128rri 3 0.50
+CHECK-DAG: {{^}}VEXTRACTI32X4Zrri 4 1.00
+CHECK-DAG: {{^}}VPCMPEQDZ256rr 4 0.50
+CHECK-DAG: {{^}}VPERMQZ256ri 4 0.50
+
+ZNVER3: {{^}}VEXTRACTI128rri 4 1.00
+
+RUN: superopt --settings --windows=7 --no-reuse | FileCheck %s --check-prefix=SETTINGS
+SETTINGS: window-steps {{[0-9]+}}, windows 7, versions {{[0-9]+}}, no-reuse

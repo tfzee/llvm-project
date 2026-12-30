@@ -1,0 +1,254 @@
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+# RUN: superopt --mcpu=znver3 --round-trip %s -o - | FileCheck %s --check-prefix=TRIP
+# RUN: superopt --mcpu=penryn %s -o - | FileCheck %s --check-prefix=SSE
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @mask_of_signs() { ret void }
+  define void @compare_of_signs() { ret void }
+  define void @known_mask() { ret void }
+  define void @both_zero() { ret void }
+  define void @test_masked() { ret void }
+  define void @other_flags() { ret void }
+  define void @carry() { ret void }
+  define void @shared_mask(ptr %p) { ret void }
+  define void @no_room_for_loads(ptr %p) { ret void }
+  define void @load_before_store(ptr %p) { ret void }
+  define void @unchanged_load(ptr %p) { ret void }
+...
+---
+# Only the signs matter, so the mask is not needed.
+# CHECK-LABEL: name: mask_of_signs
+# CHECK:       [[X:%[0-9]+]]:vr128 = COPY $xmm0
+# CHECK-NEXT:  [[M:%[0-9]+]]:gr32 = VPMOVMSKBrr [[X]]
+# CHECK-NEXT:  $eax = COPY [[M]]
+# SSE-LABEL:   name: mask_of_signs
+# SSE:         = PMOVMSKBrr %0
+name: mask_of_signs
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> splat (i8 -16)'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VPANDrm %0, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %2:gr32 = VPMOVMSKBrr %1
+    $eax = COPY %2
+    RET 0, $eax
+...
+---
+# CHECK-LABEL: name: compare_of_signs
+# CHECK:       [[X:%[0-9]+]]:vr128 = COPY $xmm0
+# CHECK-NEXT:  [[M:%[0-9]+]]:gr32 = VPMOVMSKBrr [[X]]
+# CHECK-NEXT:  $eax = COPY [[M]]
+name: compare_of_signs
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = V_SET0
+    %2:vr128 = VPCMPGTBrr %1, %0
+    %3:gr32 = VPMOVMSKBrr %2
+    $eax = COPY %3
+    RET 0, $eax
+...
+---
+# The mask clears all signs. The number must not change the flags.
+# CHECK-LABEL: name: known_mask
+# CHECK:       ADD32rr
+# CHECK-NEXT:  [[ZERO:%[0-9]+]]:gr32 = MOV32ri 0
+# CHECK-NEXT:  SETCCr 4, implicit $eflags
+# CHECK-NEXT:  $eax = COPY [[ZERO]]
+name: known_mask
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> splat (i8 127)'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0, $edi
+    %0:vr128 = COPY $xmm0
+    %1:gr32 = COPY $edi
+    %2:vr128 = VPANDrm %0, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %3:gr32 = ADD32rr %1, %1, implicit-def $eflags
+    %4:gr32 = VPMOVMSKBrr %2
+    %5:gr8 = SETCCr 4, implicit $eflags
+    $eax = COPY %4
+    $cl = COPY %5
+    RET 0, $eax, $cl
+...
+---
+# CHECK-LABEL: name: both_zero
+# CHECK:       [[OR:%[0-9]+]]:vr128 = VPORrr
+# CHECK:       VPCMPEQDrr
+# CHECK-NOT:   VPCMPEQDrr
+# CHECK:       RET
+name: both_zero
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = V_SET0
+    %3:vr128 = VPCMPEQDrr %0, %2
+    %4:vr128 = VPCMPEQDrr %1, %2
+    %5:vr128 = VPANDrr %3, %4
+    $xmm0 = COPY %5
+    RET 0, $xmm0
+...
+---
+# PTEST computes the AND itself. It stays between the other instructions that
+# change flags.
+# CHECK-LABEL: name: test_masked
+# CHECK:       ADD32rr
+# CHECK-NEXT:  VPTESTrr %0, %1, implicit-def $eflags
+# CHECK-NEXT:  SETCCr 4, implicit $eflags
+# TRIP-LABEL:  name: test_masked
+# TRIP:        ADD32rr
+# TRIP:        VPTESTrr [[A:%[0-9]+]], [[A]], implicit-def $eflags
+# TRIP-NEXT:   SETCCr 4, implicit $eflags
+name: test_masked
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1, $edi
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:gr32 = COPY $edi
+    %3:vr128 = VPANDrr %0, %1
+    %4:gr32 = ADD32rr %2, %2, implicit-def $eflags
+    VPTESTrr %3, %3, implicit-def $eflags
+    %5:gr8 = SETCCr 4, implicit $eflags
+    $al = COPY %5
+    RET 0, $al
+...
+---
+# This condition reads both flags. The carry is different without the AND.
+# CHECK-LABEL: name: other_flags
+# CHECK:       [[A:%[0-9]+]]:vr128 = VPANDrr %0, %1
+# CHECK-NEXT:  VPTESTrr [[A]], [[A]], implicit-def $eflags
+name: other_flags
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %3:vr128 = VPANDrr %0, %1
+    VPTESTrr %3, %3, implicit-def $eflags
+    %5:gr8 = SETCCr 7, implicit $eflags
+    $al = COPY %5
+    RET 0, $al
+...
+---
+# The carry of a value and itself is always set. It must not become a test of %0
+# and %1.
+# CHECK-LABEL: name: carry
+# CHECK:       [[A:%[0-9]+]]:vr128 = V_SET0
+# CHECK-NEXT:  VPTESTrr [[A]], [[A]], implicit-def $eflags
+# CHECK-NEXT:  SETCCr 4, implicit $eflags
+name: carry
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %3:vr128 = VPANDrr %0, %1
+    VPTESTrr %3, %3, implicit-def $eflags
+    %5:gr8 = SETCCr 2, implicit $eflags
+    $al = COPY %5
+    RET 0, $al
+...
+---
+# One mask is enough, and all but one of the loads are a part of an OR again.
+# CHECK-LABEL: name: shared_mask
+# CHECK:       = VMOV{{.*}}rm %0, 1, $noreg,
+# CHECK-NEXT:  = VPORrm
+# CHECK-NEXT:  = VPORrm
+# CHECK-NEXT:  VPANDrr
+# CHECK-NEXT:  $xmm0 = COPY
+name: shared_mask
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $xmm0
+    %0:gr64 = COPY $rdi
+    %1:vr128 = COPY $xmm0
+    %2:vr128 = VPANDrm %1, %0, 1, $noreg, 0, $noreg :: (load (s128) from %ir.p, align 1)
+    %3:vr128 = VPANDrm %1, %0, 1, $noreg, 16, $noreg :: (load (s128) from %ir.p + 16, align 1)
+    %4:vr128 = VPORrr %2, %3
+    %5:vr128 = VPANDrm %1, %0, 1, $noreg, 32, $noreg :: (load (s128) from %ir.p + 32, align 1)
+    %6:vr128 = VPORrr %4, %5
+    $xmm0 = COPY %6
+    RET 0, $xmm0
+...
+---
+# With two loads, saving a mask would take a separate load instead.
+# CHECK-LABEL: name: no_room_for_loads
+# CHECK:       VPANDrm
+# CHECK-NEXT:  VPANDrm
+# CHECK-NEXT:  VPORrr
+name: no_room_for_loads
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $xmm0
+    %0:gr64 = COPY $rdi
+    %1:vr128 = COPY $xmm0
+    %2:vr128 = VPANDrm %1, %0, 1, $noreg, 0, $noreg :: (load (s128) from %ir.p, align 1)
+    %3:vr128 = VPANDrm %1, %0, 1, $noreg, 16, $noreg :: (load (s128) from %ir.p + 16, align 1)
+    %4:vr128 = VPORrr %2, %3
+    $xmm0 = COPY %4
+    RET 0, $xmm0
+...
+---
+# The OR comes after the store, but the first load must not move there.
+# CHECK-LABEL: name: load_before_store
+# CHECK:       [[OLD:%[0-9]+]]:vr128 = VMOV{{.*}}rm %0, 1, $noreg, 0, $noreg
+# CHECK-NEXT:  VMOVDQUmr %0, 1, $noreg, 0, $noreg, %1
+# CHECK:       VPOR{{.*}}[[OLD]]
+# CHECK:       VPANDrr
+# CHECK-NEXT:  $xmm0 = COPY
+name: load_before_store
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $xmm0
+    %0:gr64 = COPY $rdi
+    %1:vr128 = COPY $xmm0
+    %2:vr128 = VPANDrm %1, %0, 1, $noreg, 0, $noreg :: (load (s128) from %ir.p, align 1)
+    VMOVDQUmr %0, 1, $noreg, 0, $noreg, %1 :: (store (s128) into %ir.p, align 1)
+    %3:vr128 = VPANDrm %1, %0, 1, $noreg, 16, $noreg :: (load (s128) from %ir.p + 16, align 1)
+    %4:vr128 = VPORrr %2, %3
+    %5:vr128 = VPANDrm %1, %0, 1, $noreg, 32, $noreg :: (load (s128) from %ir.p + 32, align 1)
+    %6:vr128 = VPORrr %4, %5
+    $xmm0 = COPY %6
+    RET 0, $xmm0
+...
+---
+# Nothing to improve, so the instruction is still the same one. The round trip
+# folds the load again.
+# CHECK-LABEL: name: unchanged_load
+# CHECK:       %2:vr128 = VPANDrm %1, %0, 1, $noreg, 0, $noreg :: (load (s128) from %ir.p, align 1)
+# CHECK-NEXT:  $xmm0 = COPY %2
+# TRIP-LABEL:  name: unchanged_load
+# TRIP:        %2:vr128 = VPANDrm %1, %0, 1, $noreg, 0, $noreg :: (load (s128) from %ir.p, align 1)
+# TRIP-NEXT:   $xmm0 = COPY %2
+name: unchanged_load
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $xmm0
+    %0:gr64 = COPY $rdi
+    %1:vr128 = COPY $xmm0
+    %2:vr128 = VPANDrm %1, %0, 1, $noreg, 0, $noreg :: (load (s128) from %ir.p, align 1)
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...

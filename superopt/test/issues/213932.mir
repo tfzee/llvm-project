@@ -1,0 +1,91 @@
+# https://github.com/llvm/llvm-project/issues/213932
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr213932_0a00() { ret void }
+  define void @pr213932_00a0() { ret void }
+  define void @pr213932_aa00() { ret void }
+  define void @pr213932_a0a0() { ret void }
+...
+---
+# Insert a number and zeros. No table from memory is needed.
+# CHECK-LABEL: name: pr213932_0a00{{$}}
+# CHECK:       [[V:%[0-9]+]]:vr128 = VMOVDI2PDIrr
+# CHECK-NEXT:  {{VINSERTPSrri|VPSLLDQri|VPSHUFDri}} [[V]]
+# CHECK-NEXT:  $xmm0 = COPY
+name: pr213932_0a00
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> <i8 -128, i8 -128, i8 -128, i8 -128, i8 0, i8 1, i8 2, i8 3, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $edi
+    %0:gr32 = COPY $edi
+    %1:vr128 = VMOVDI2PDIrr %0
+    %2:vr128 = VPSHUFBrm %1, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...
+---
+# CHECK-LABEL: name: pr213932_00a0{{$}}
+# CHECK:       [[V:%[0-9]+]]:vr128 = VMOVDI2PDIrr
+# CHECK-NEXT:  {{VINSERTPSrri|VPSLLDQri|VPSHUFDri}} [[V]]
+# CHECK-NEXT:  $xmm0 = COPY
+name: pr213932_00a0
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> <i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 0, i8 1, i8 2, i8 3, i8 -128, i8 -128, i8 -128, i8 -128>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $edi
+    %0:gr32 = COPY $edi
+    %1:vr128 = VMOVDI2PDIrr %0
+    %2:vr128 = VPSHUFBrm %1, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...
+---
+# CHECK-LABEL: name: pr213932_aa00{{$}}
+# CHECK:       [[V:%[0-9]+]]:vr128 = VMOVDI2PDIrr
+# CHECK-NEXT:  {{VINSERTPSrri|VPSLLDQri|VPSHUFDri}} [[V]]
+# CHECK-NEXT:  $xmm0 = COPY
+name: pr213932_aa00
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> <i8 0, i8 1, i8 2, i8 3, i8 0, i8 1, i8 2, i8 3, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $edi
+    %0:gr32 = COPY $edi
+    %1:vr128 = VMOVDI2PDIrr %0
+    %2:vr128 = VPSHUFBrm %1, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...
+---
+# CHECK-LABEL: name: pr213932_a0a0{{$}}
+# CHECK:       [[V:%[0-9]+]]:vr128 = VMOVDI2PDIrr
+# CHECK-NEXT:  {{VINSERTPSrri|VPSLLDQri|VPSHUFDri}} [[V]]
+# CHECK-NEXT:  $xmm0 = COPY
+name: pr213932_a0a0
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> <i8 0, i8 1, i8 2, i8 3, i8 -128, i8 -128, i8 -128, i8 -128, i8 0, i8 1, i8 2, i8 3, i8 -128, i8 -128, i8 -128, i8 -128>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $edi
+    %0:gr32 = COPY $edi
+    %1:vr128 = VMOVDI2PDIrr %0
+    %2:vr128 = VPSHUFBrm %1, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...

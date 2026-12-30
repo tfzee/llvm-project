@@ -1,0 +1,45 @@
+# https://github.com/llvm/llvm-project/issues/89600
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr89600() { ret void }
+...
+---
+# The first mask only clears bits that the second one clears again, after a left
+# shift by one. As the lowest bit is clear, -(-1) sets it without a second
+# constant from memory.
+# CHECK-LABEL: name: pr89600{{$}}
+# CHECK:       %0:vr128 = COPY $xmm0
+# CHECK-NEXT:  [[S:%[0-9]+]]:vr128 = VPSRLWri %0, 4
+# CHECK-NEXT:  VPUNPCKLBWrr %0, [[S]]
+# CHECK-NEXT:  {{VPADDBrr|VPSLLWri|VPADDWrr}}
+# CHECK-NEXT:  VPAND
+# CHECK-NEXT:  [[O:%[0-9]+]]:vr128 = V_SETALLONES
+# CHECK-NEXT:  VPSUB{{[BWDQ]}}rr {{%[0-9]+}}, [[O]]
+# CHECK-NEXT:  $xmm0 = COPY
+name: pr89600
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> splat (i8 15)'
+    alignment: 16
+  - id: 1
+    value: '<16 x i8> splat (i8 30)'
+    alignment: 16
+  - id: 2
+    value: '<16 x i8> splat (i8 1)'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VPSRLWri %0, 4
+    %2:vr128 = VPANDrm %1, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %3:vr128 = VPUNPCKLBWrr %0, %2
+    %4:vr128 = VPADDBrr %3, %3
+    %5:vr128 = VPANDrm %4, $rip, 1, $noreg, %const.1, $noreg :: (load (s128) from constant-pool)
+    %6:vr128 = VPORrm %5, $rip, 1, $noreg, %const.2, $noreg :: (load (s128) from constant-pool)
+    $xmm0 = COPY %6
+    RET 0, $xmm0
+...

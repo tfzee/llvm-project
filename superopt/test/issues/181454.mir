@@ -1,0 +1,41 @@
+# https://github.com/llvm/llvm-project/issues/181454
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr181454() { ret void }
+...
+---
+# The same for 64-bit elements. The sign of %2 > 9 is the one of (%2 + C) | %2,
+# but one instruction is enough: C << %2, where the upper 10 bits of C are set.
+# CHECK-LABEL: name: pr181454{{$}}
+# CHECK:       %0:vr256 = COPY $ymm0
+# CHECK-NEXT:  %1:vr256 = COPY $ymm1
+# CHECK-NEXT:  %2:vr256 = COPY $ymm2
+# CHECK-NEXT:  [[C:%[0-9]+]]:vr256 = {{VMOVDQAYrm|VPBROADCASTQYrm}}
+# CHECK-NEXT:  [[S:%[0-9]+]]:vr256 = VPSLLVQYrr [[C]], %2
+# CHECK-NEXT:  VBLENDVPDYrrr %1, %0, [[S]]
+# CHECK-NEXT:  $ymm0 = COPY
+name: pr181454
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: 'i64 -9223372036854775808'
+    alignment: 8
+  - id: 1
+    value: 'i64 -9223372036854775799'
+    alignment: 8
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1, $ymm2
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = COPY $ymm1
+    %2:vr256 = COPY $ymm2
+    %3:vr256 = VPBROADCASTQYrm $rip, 1, $noreg, %const.0, $noreg :: (load (s64) from constant-pool)
+    %4:vr256 = VPXORYrr %2, %3
+    %5:vr256 = VPBROADCASTQYrm $rip, 1, $noreg, %const.1, $noreg :: (load (s64) from constant-pool)
+    %6:vr256 = VPCMPGTQYrr %4, %5
+    %7:vr256 = VBLENDVPDYrrr %0, %1, %6
+    $ymm0 = COPY %7
+    RET 0, $ymm0
+...

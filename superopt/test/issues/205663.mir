@@ -1,0 +1,47 @@
+# https://github.com/llvm/llvm-project/issues/205663
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+# We do not find this yet.
+# XFAIL: *
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr205663() { ret void }
+...
+---
+# The test only reads sign bits, and the comparisons return 0 or -1. Then the
+# blends and the AND are two ANDN and an OR.
+# CHECK-LABEL: name: pr205663{{$}}
+# CHECK:       %0:vr128 = COPY $xmm0
+# CHECK-NEXT:  %1:vr128 = COPY $xmm1
+# CHECK-NOT:   const
+# CHECK-DAG:   VPANDNrr
+# CHECK-DAG:   VPANDNrr
+# CHECK:       [[R:%[0-9]+]]:vr128 = VPORrr
+# CHECK-NEXT:  VTESTPDrr [[R]], [[R]], implicit-def $eflags
+# CHECK-NEXT:  SETCCr 5, implicit $eflags
+name: pr205663
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<2 x i64> splat (i64 -9223372036854775808)'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = nofpexcept VCMPPDrri %0, %0, 3, implicit $mxcsr
+    %3:vr128 = nofpexcept VCMPPDrri %1, %1, 3, implicit $mxcsr
+    %4:vr128 = VPSLLDri %0, 12
+    %5:vr128 = VPSLLDri %1, 12
+    %6:vr128 = VMOVDQArm $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %7:vr128 = VBLENDVPDrrr %6, %4, %2
+    %8:vr128 = VBLENDVPDrrr %6, %5, %3
+    %9:vr128 = VPANDrr %8, %7
+    %10:vr128 = V_SETALLONES
+    VTESTPDrr %9, %10, implicit-def $eflags
+    %11:gr8 = SETCCr 3, implicit $eflags
+    %12:gr32 = MOVZX32rr8 %11
+    $eax = COPY %12
+    RET 0, $eax
+...

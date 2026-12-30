@@ -1,0 +1,31 @@
+# https://github.com/llvm/llvm-project/issues/59860
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr59860() { ret void }
+...
+---
+# Two VPERMQ and a blend are one VSHUFPD, because both halves of a broadcast are
+# equal.
+# CHECK-LABEL: name: pr59860{{$}}
+# CHECK:       %0:gr64 = COPY $rdi
+# CHECK-NEXT:  %1:gr64 = COPY $rsi
+# CHECK-NOT:   {{VPERMQ|VPBLENDD}}
+# CHECK:       VSHUFPDYrri
+# CHECK-NEXT:  VMOVAPSYmr
+name: pr59860
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $rsi
+    %0:gr64 = COPY $rdi
+    %1:gr64 = COPY $rsi
+    %2:vr256 = VBROADCASTF128rm %0, 1, $noreg, 32, $noreg :: (load (s128), align 1)
+    %3:vr256 = VPERMQYri %2, -32
+    %4:vr256 = VBROADCASTF128rm %0, 1, $noreg, 0, $noreg :: (load (s128), align 1)
+    %5:vr256 = VPERMQYri %4, -12
+    %6:vr256 = VPBLENDDYrri %5, %3, -52
+    VMOVAPSYmr %1, 1, $noreg, 0, $noreg, %6 :: (store (s256))
+    RET 0
+...

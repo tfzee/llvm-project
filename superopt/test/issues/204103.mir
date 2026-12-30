@@ -1,0 +1,28 @@
+# https://github.com/llvm/llvm-project/issues/204103
+# RUN: superopt --mcpu=znver5 %s -o - | FileCheck %s
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr204103() { ret void }
+...
+---
+# The majority of three bits is one ternary operation.
+# CHECK-LABEL: name: pr204103{{$}}
+# CHECK:       %0:vr512 = COPY $zmm0
+# CHECK-NEXT:  %1:vr512 = COPY $zmm1
+# CHECK-NEXT:  %2:vr512 = COPY $zmm2
+# CHECK-NEXT:  VPTERNLOG{{[DQ]}}Zrri {{.*}}, {{-24|232}}
+# CHECK-NEXT:  $zmm0 = COPY
+name: pr204103
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $zmm0, $zmm1, $zmm2
+    %0:vr512 = COPY $zmm0
+    %1:vr512 = COPY $zmm1
+    %2:vr512 = COPY $zmm2
+    %3:vr512 = VPTERNLOGQZrri %2, %1, %0, 96
+    %4:vr512 = VPTERNLOGQZrri %3, %1, %0, -8
+    $zmm0 = COPY %4
+    RET 0, $zmm0
+...

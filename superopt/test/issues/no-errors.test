@@ -1,0 +1,21 @@
+# An XFAIL hides every other failure, too. superopt still has to finish and to prove
+# its output for these files.
+# RUN: superopt --mcpu=x86-64 %S/174214.mir -o /dev/null
+# RUN: superopt --mcpu=znver3 %S/195439.mir -o /dev/null
+# RUN: superopt --mcpu=znver3 %S/205663.mir -o /dev/null
+# RUN: superopt --mcpu=znver3 %S/129056.mir -o /dev/null
+# RUN: superopt --mcpu=znver3 %S/183683.mir -o /dev/null
+# RUN: superopt --mcpu=znver3 %S/176652.mir -o /dev/null
+# RUN: superopt --mcpu=znver3 %S/233274.mir -o /dev/null
+# RUN: superopt --mcpu=znver5 %S/134768-not-load.mir -o /dev/null
+# RUN: superopt --mcpu=znver5 %S/178792.mir -o /dev/null
+# RUN: superopt --mcpu=znver5 %S/191172.mir -o /dev/null
+# RUN: superopt --mcpu=znver5 %S/191327.mir -o /dev/null
+# RUN: superopt --mcpu=znver5 %S/196878.mir -o /dev/null
+# RUN: superopt --mcpu=znver5 %S/252943.mir -o /dev/null
+# RUN: superopt --mcpu=znver5 %S/252943-sign.mir -o /dev/null
+# RUN: superopt --mcpu=znver5 %S/174521.mir -o /dev/null
+# RUN: superopt --mcpu=znver5 %S/137700.mir -o /dev/null
+# RUN: superopt --mcpu=znver5 %S/147358.mir -o /dev/null
+# RUN: superopt --mcpu=znver5 %S/190080.mir -o /dev/null
+# RUN: superopt --mcpu=znver5 %S/127789.mir -o /dev/null

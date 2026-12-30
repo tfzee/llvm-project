@@ -1,0 +1,34 @@
+# https://github.com/llvm/llvm-project/issues/156233
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr156233f() { ret void }
+...
+---
+# Only sign bits are tested, which VTESTPS does without a mask. Its carry flag is
+# for ~%0 & %1.
+# CHECK-LABEL: name: pr156233f{{$}}
+# CHECK:       %0:vr256 = COPY $ymm0
+# CHECK-NEXT:  %1:vr256 = COPY $ymm1
+# CHECK-NEXT:  VTESTPSYrr %0, %1, implicit-def $eflags
+# CHECK-NEXT:  SETCCr 3, implicit $eflags
+name: pr156233f
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: 'i64 -9223372034707292160'
+    alignment: 8
+body: |
+  bb.0:
+    liveins: $ymm0, $ymm1
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = COPY $ymm1
+    %2:vr256 = VPBROADCASTQYrm $rip, 1, $noreg, %const.0, $noreg :: (load (s64) from constant-pool)
+    %3:vr256 = VPANDNYrr %0, %2
+    VPTESTYrr %3, %1, implicit-def $eflags
+    %4:gr8 = SETCCr 5, implicit $eflags
+    %5:gr32 = MOVZX32rr8 %4
+    $eax = COPY %5
+    RET 0, $eax
+...

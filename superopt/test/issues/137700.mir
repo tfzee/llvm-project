@@ -1,0 +1,48 @@
+# https://github.com/llvm/llvm-project/issues/137700
+# RUN: superopt --mcpu=znver5 %s -o - | FileCheck %s
+# We do not find this yet.
+# XFAIL: *
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr137700() { ret void }
+...
+---
+# Count elements above 100. The subtraction can use the mask register. The loop is
+# there because it needs a constant for that.
+# CHECK-LABEL: name: pr137700{{$}}
+# CHECK:       bb.1:
+# CHECK:       VPCMPDZr
+# CHECK-NOT:   VPMOVM2D
+# CHECK:       {{VPSUBDZr[a-z]*k|VPADDDZr[a-z]*k}} {{%[0-9]+}},
+# CHECK:       bb.2:
+name: pr137700
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: 'i32 100'
+    alignment: 4
+body: |
+  bb.0:
+    liveins: $rdi, $rsi, $zmm0
+    %0:gr64 = COPY $rdi
+    %1:gr64 = COPY $rsi
+    %2:vr512 = COPY $zmm0
+
+  bb.1:
+    successors: %bb.1(0x7c000000), %bb.2(0x04000000)
+    %3:gr64 = PHI %0, %bb.0, %10, %bb.1
+    %4:gr64 = PHI %1, %bb.0, %11, %bb.1
+    %5:vr512 = PHI %2, %bb.0, %9, %bb.1
+    %6:vr512 = VMOVDQA64Zrm %3, 1, $noreg, 0, $noreg :: (load (s512))
+    %7:vk16 = VPCMPDZrmbi %6, $rip, 1, $noreg, %const.0, $noreg, 6 :: (load (s32) from constant-pool)
+    %8:vr512 = VPMOVM2DZrk %7
+    %9:vr512 = VPSUBDZrr %5, %8
+    %10:gr64 = ADD64ri32 %3, 64, implicit-def dead $eflags
+    %11:gr64 = DEC64r %4, implicit-def $eflags
+    JCC_1 %bb.1, 5, implicit $eflags
+
+  bb.2:
+    $zmm0 = COPY %9
+    RET 0, $zmm0
+...

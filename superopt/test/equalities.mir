@@ -1,0 +1,26 @@
+# RUN: rm -rf %t && mkdir %t
+# RUN: superopt-with-reuse --mcpu=znver3 --verbose --equalities=%t/known %S/reuse.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=SEARCH
+# RUN: FileCheck %s --check-prefix=FILE --input-file=%t/known
+# RUN: superopt-with-reuse --mcpu=znver3 --verbose --equalities=%t/known %S/reuse.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=KNOWN
+
+# The second run does not have to search.
+# SEARCH:    => a ^ b
+# SEARCH:    first: 4 -> 1 operations
+# FILE:      superopt equalities, version 1
+# FILE-NEXT: 256: sub16(add16(a, b), add16(a & b, a & b)) = a ^ b
+# FILE-NOT:  {{.}}
+# KNOWN-NOT: =>
+# KNOWN:     first: 4 -> 1 operations
+# KNOWN-NOT: =>
+# KNOWN:     second: 5 -> 2 operations
+
+# Wrong ones are not used, and a file that is something else is not replaced.
+# RUN: head -n 1 %t/known > %t/wrong
+# RUN: echo "256: sub16(add16(a, b), add16(a & b, a & b)) = a & b" >> %t/wrong
+# RUN: superopt-with-reuse --mcpu=znver3 --equalities=%t/wrong %S/reuse.mir -o - | FileCheck %s --check-prefix=CODE
+# RUN: FileCheck %s --check-prefix=FILE --input-file=%t/wrong
+# CODE:      VPXORYrr %0, %1
+# RUN: echo "my notes" > %t/other
+# RUN: not superopt-with-reuse --mcpu=znver3 --equalities=%t/other %S/reuse.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=ERROR
+# RUN: grep "my notes" %t/other
+# ERROR:     line 1: expected 'superopt equalities, version 1'

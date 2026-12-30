@@ -1,0 +1,47 @@
+# https://github.com/llvm/llvm-project/issues/174214
+# RUN: superopt --mcpu=x86-64 %s -o - | FileCheck %s
+# We do not find this yet.
+# XFAIL: *
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr174214() { ret void }
+...
+---
+# A signed comparison of 64-bit numbers with SSE2. If the upper halves are equal,
+# the upper half of the difference is 0 or -1.
+# CHECK-LABEL: name: pr174214{{$}}
+# CHECK:       %0:vr128 = COPY $xmm0
+# CHECK-NEXT:  %1:vr128 = COPY $xmm1
+# CHECK-NOT:   const
+# CHECK-DAG:   PCMPGTDrr %0, %1
+# CHECK-DAG:   PCMPEQDrr
+# CHECK-DAG:   PSUBQrr %1, %0
+# CHECK:       PANDrr
+# CHECK-NEXT:  PORrr
+# CHECK-NEXT:  PSHUFDri {{%[0-9]+}}, -11
+# CHECK-NEXT:  $xmm0 = COPY
+name: pr174214
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<2 x i64> splat (i64 2147483648)'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = MOVAPSrm $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %3:vr128 = PXORrr %1, %2
+    %4:vr128 = PXORrr %0, %2
+    %5:vr128 = PCMPGTDrr %4, %3
+    %6:vr128 = PSHUFDri %5, -96
+    %7:vr128 = PCMPEQDrr %4, %3
+    %8:vr128 = PSHUFDri %7, -11
+    %9:vr128 = PANDrr %8, %6
+    %10:vr128 = PSHUFDri %5, -11
+    %11:vr128 = PORrr %9, %10
+    $xmm0 = COPY %11
+    RET 0, $xmm0
+...

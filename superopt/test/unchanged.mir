@@ -1,0 +1,97 @@
+# RUN: superopt --mcpu=znver3 --round-trip %s -o - | FileCheck %s --implicit-check-not=IMPLICIT_DEF
+# Code that does not change has to stay exactly as it is: another instruction for
+# the same value, or another order, changes how registers are allocated.
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @same_instructions() { ret void }
+  define void @first_in_block() { ret void }
+  define void @shared_constant() { ret void }
+  define void @shared_zero(ptr %p) { ret void }
+...
+---
+# There are other instructions for all of these, but no faster ones.
+# CHECK-LABEL: name: same_instructions
+# CHECK:       %2:vr128 = VSHUFPSrri %0, %1, 125
+# CHECK-NEXT:  %3:vr128 = VPERMILPSri %2, -46
+# CHECK-NEXT:  %4:vr128 = VBLENDPSrri %3, %1, 6
+# CHECK-NEXT:  %5:vr128 = VMOVSLDUPrr %4
+# CHECK-NEXT:  %6:vr128 = VORPSrr %1, %5
+# CHECK-NEXT:  $xmm0 = COPY %6
+name: same_instructions
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = VSHUFPSrri %0, %1, 125
+    %3:vr128 = VPERMILPSri %2, -46
+    %4:vr128 = VBLENDPSrri %3, %1, 6
+    %5:vr128 = VMOVSLDUPrr %4
+    %6:vr128 = VORPSrr %1, %5
+    $xmm0 = COPY %6
+    RET 0, $xmm0
+...
+---
+# CHECK-LABEL: name: first_in_block
+# CHECK:       bb.1:
+# CHECK-NEXT:  %2:vr128 = VPSLLWri %0, 3
+# CHECK-NEXT:  %3:vr128 = VPSRLWri %1, 5
+# CHECK-NEXT:  %4:vr128 = VPXORrr %3, %2
+name: first_in_block
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+
+  bb.1:
+    %2:vr128 = VPSLLWri %0, 3
+    %3:vr128 = VPSRLWri %1, 5
+    %4:vr128 = VPXORrr %3, %2
+    $xmm0 = COPY %4
+    RET 0, $xmm0
+...
+---
+# Both keep their operand in memory, which saves a register.
+# CHECK-LABEL: name: shared_constant
+# CHECK:       %2:vr128 = VPANDrm %0, $rip, 1, $noreg, %const.0, $noreg
+# CHECK-NEXT:  %3:vr128 = VPANDrm %1, $rip, 1, $noreg, %const.0, $noreg
+# CHECK-NEXT:  %4:vr128 = VPADDWrr %2, %3
+name: shared_constant
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> splat (i8 15)'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = VPANDrm %0, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %3:vr128 = VPANDrm %1, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %4:vr128 = VPADDWrr %2, %3
+    $xmm0 = COPY %4
+    RET 0, $xmm0
+...
+---
+# CHECK-LABEL: name: shared_zero
+# CHECK:       [[LOW:%[0-9]+]]:vr128 = V_SET0
+# CHECK-NEXT:  SUBREG_TO_REG [[LOW]], %subreg.sub_xmm
+# CHECK-NOT:   V_SET0
+# CHECK:       RET 0
+name: shared_zero
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi
+    %0:gr64 = COPY $rdi
+    %1:vr128 = V_SET0
+    %2:vr256 = SUBREG_TO_REG %1, %subreg.sub_xmm
+    VMOVDQUmr %0, 1, $noreg, 0, $noreg, %1 :: (store (s128) into %ir.p, align 1)
+    VMOVDQUYmr %0, 1, $noreg, 16, $noreg, %2 :: (store (s256) into %ir.p, align 1)
+    RET 0
+...

@@ -1,0 +1,33 @@
+# https://github.com/llvm/llvm-project/issues/252943
+# RUN: superopt --mcpu=znver5 %s -o - | FileCheck %s
+# We do not find this yet.
+# XFAIL: *
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr252943() { ret void }
+...
+---
+# Every byte becomes a mask of its lowest bit.
+# CHECK-LABEL: name: pr252943{{$}}
+# CHECK:       i64 72340172838076673{{\)?}}'
+# CHECK:       %0:vr512 = COPY $zmm0
+# CHECK-NEXT:  VGF2P8AFFINEQBZr{{.*}}, 0 ::
+# CHECK-NEXT:  $zmm0 = COPY
+name: pr252943
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<64 x i8> splat (i8 1)'
+    alignment: 64
+body: |
+  bb.0:
+    liveins: $zmm0
+    %0:vr512 = COPY $zmm0
+    %1:vr512 = VPANDQZrm %0, $rip, 1, $noreg, %const.0, $noreg :: (load (s512) from constant-pool)
+    %2:vr128x = AVX512_128_SET0
+    %3:vr512 = SUBREG_TO_REG %2, %subreg.sub_xmm
+    %4:vr512 = nsw VPSUBBZrr %3, %1
+    $zmm0 = COPY %4
+    RET 0, $zmm0
+...

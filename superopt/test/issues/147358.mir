@@ -1,0 +1,41 @@
+# https://github.com/llvm/llvm-project/issues/147358
+# RUN: superopt --mcpu=znver5 %s -o - | FileCheck %s
+# We do not find this yet.
+# XFAIL: *
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr147358() { ret void }
+...
+---
+# Convert to lower case. No upper case letter has the bit 0x20, so the OR can be a
+# masked addition, or a masked OR.
+# CHECK-LABEL: name: pr147358{{$}}
+# CHECK:       %0:vr512 = COPY $zmm0
+# CHECK-NEXT:  VPADDBZrm
+# CHECK-NEXT:  [[K:%[0-9]+]]:vk64wm = VPCMPUBZr
+# CHECK-NEXT:  VPADDBZrmk %0, [[K]], %0,
+# CHECK-NEXT:  $zmm0 = COPY
+name: pr147358
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<64 x i8> splat (i8 -65)'
+    alignment: 64
+  - id: 1
+    value: '<64 x i8> splat (i8 26)'
+    alignment: 64
+  - id: 2
+    value: '<64 x i8> splat (i8 32)'
+    alignment: 64
+body: |
+  bb.0:
+    liveins: $zmm0
+    %0:vr512 = COPY $zmm0
+    %1:vr512 = VPADDBZrm %0, $rip, 1, $noreg, %const.0, $noreg :: (load (s512) from constant-pool)
+    %2:vk64wm = VPCMPUBZrmi %1, $rip, 1, $noreg, %const.1, $noreg, 1 :: (load (s512) from constant-pool)
+    %3:vr512 = VPORQZrm %0, $rip, 1, $noreg, %const.2, $noreg :: (load (s512) from constant-pool)
+    %4:vr512 = VMOVDQU8Zrrk %0, %2, %3
+    $zmm0 = COPY %4
+    RET 0, $zmm0
+...

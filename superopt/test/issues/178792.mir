@@ -1,0 +1,31 @@
+# https://github.com/llvm/llvm-project/issues/178792
+# RUN: superopt --mcpu=znver5 %s -o - | FileCheck %s
+# We do not find this yet.
+# XFAIL: *
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @pr178792() { ret void }
+...
+---
+# A shift after GF2P8AFFINEQB can be a part of its matrix.
+# CHECK-LABEL: name: pr178792{{$}}
+# CHECK:       i64 36099303471055874{{\)?}}'
+# CHECK:       %0:vr128x = COPY $xmm0
+# CHECK-NEXT:  VGF2P8AFFINEQBZ128r{{.*}}, 0 ::
+# CHECK-NEXT:  $xmm0 = COPY
+name: pr178792
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> <i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128, i8 1, i8 2, i8 4, i8 8, i8 16, i8 32, i8 64, i8 -128>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128x = COPY $xmm0
+    %1:vr128x = VGF2P8AFFINEQBZ128rmi %0, $rip, 1, $noreg, %const.0, $noreg, 0 :: (load (s128) from constant-pool)
+    %2:vr128x = VPADDBZ128rr %1, %1
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...

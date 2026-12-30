@@ -1,0 +1,378 @@
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+# RUN: superopt --mcpu=znver3 --verbose %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=STATS
+# RUN: superopt --mcpu=znver3 --round-trip --verbose %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=TRIP
+# RUN: superopt --mcpu=penryn %s -o - | FileCheck %s --check-prefix=SSE
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @combine_masks() { ret void }
+  define void @shared_mask() { ret void }
+  define void @fixed_shuffle() { ret void }
+  define void @shuffle_twice() { ret void }
+  define void @undefined_bytes() { ret void }
+  define void @defined_bytes() { ret void }
+  define void @undefined_elsewhere() { ret void }
+  define void @partial_load() { ret void }
+  define void @broadcast() { ret void }
+  define void @other_block() { ret void }
+  define void @no_new_constant() { ret void }
+  define void @shifts() { ret void }
+  define void @rotate_bytes() { ret void }
+  define void @bytes_of_elements() { ret void }
+  define void @variable_positions() { ret void }
+...
+---
+# CHECK-LABEL: name: combine_masks
+# CHECK:       constants:
+# CHECK:         value: '<2 x i64> splat (i64 868082074056920076)'
+# CHECK:       [[R:%[0-9]+]]:vr128 = VPANDrm %0, $rip, 1, $noreg, %const.2, $noreg :: (invariant load (s128) from constant-pool)
+# CHECK-NEXT:  $xmm0 = COPY [[R]]
+# SSE-LABEL:   name: combine_masks
+# SSE:         PANDrm %0, $rip, 1, $noreg, %const.2, $noreg
+# STATS:       combine_masks: 4 -> 2 operations
+name: combine_masks
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> splat (i8 15)'
+    alignment: 16
+  - id: 1
+    value: '<16 x i8> splat (i8 60)'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VPANDrm %0, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %2:vr128 = VPANDrm %1, $rip, 1, $noreg, %const.1, $noreg :: (load (s128) from constant-pool)
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...
+---
+# The second mask could become the first one, which would be loaded only once.
+# But in the final code, both loads are a part of the instruction that uses them
+# and sharing one would take another instruction.
+# CHECK-LABEL: name: shared_mask
+# CHECK:       VPANDrm %0, $rip, 1, $noreg, %const.1, $noreg
+# CHECK:       $xmm0 = COPY
+# STATS:       final cost:
+# STATS-NEXT:  dropped the changes in block 0
+# STATS-NEXT:  shared_mask: nothing to improve
+name: shared_mask
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> splat (i8 15)'
+    alignment: 16
+  - id: 1
+    value: '<16 x i8> splat (i8 -16)'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VMOVDQArm $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %2:vr128 = VPANDrr %0, %1
+    %3:vr128 = VPANDrm %0, $rip, 1, $noreg, %const.1, $noreg :: (load (s128) from constant-pool)
+    %4:vr128 = VPSRLWri %3, 4
+    $xmm0 = COPY %2
+    $xmm1 = COPY %4
+    RET 0, $xmm0, $xmm1
+...
+---
+# These positions need no PSHUFB, so nothing has to be loaded.
+# CHECK-LABEL: name: fixed_shuffle
+# CHECK:       VPSHUFDri %0, 177
+# CHECK-NEXT:  $xmm0 = COPY
+# SSE-LABEL:   name: fixed_shuffle
+# SSE:         PSHUFDri %0, 177
+# STATS:       fixed_shuffle: 2 -> 1 operations
+name: fixed_shuffle
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> <i8 4, i8 5, i8 6, i8 7, i8 0, i8 1, i8 2, i8 3, i8 12, i8 13, i8 14, i8 15, i8 8, i8 9, i8 10, i8 11>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VPSHUFBrm %0, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    $xmm0 = COPY %1
+    RET 0, $xmm0
+...
+---
+# CHECK-LABEL: name: shuffle_twice
+# CHECK:       VPSHUFBrm %0, $rip, 1, $noreg, %const.1, $noreg
+# CHECK-NEXT:  $xmm0 = COPY
+# SSE-LABEL:   name: shuffle_twice
+# SSE:         PSHUFBrm %0, $rip
+# STATS:       shuffle_twice: 3 -> 2 operations
+name: shuffle_twice
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> <i8 15, i8 14, i8 13, i8 12, i8 11, i8 10, i8 9, i8 8, i8 7, i8 6, i8 5, i8 4, i8 3, i8 2, i8 1, i8 0>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VPSHUFBrm %0, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %2:vr128 = VPSHUFLWri %1, 27
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...
+---
+# Nothing that depends on the constant changes, so it can stay undefined.
+# CHECK-LABEL: name: undefined_bytes
+# CHECK:       VPSHUFBrm %0, $rip, 1, $noreg, %const.0, $noreg
+# CHECK:       $xmm0 = COPY
+# STATS:       undefined_bytes: 4 -> 3 operations
+name: undefined_bytes
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> <i8 1, i8 0, i8 undef, i8 undef, i8 15, i8 6, i8 13, i8 4, i8 11, i8 2, i8 9, i8 0, i8 7, i8 14, i8 5, i8 12>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = VPSHUFBrm %0, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %3:vr128 = VPSLLWri %1, 3
+    %4:vr128 = VPSLLWri %3, 2
+    $xmm0 = COPY %2
+    $xmm1 = COPY %4
+    RET 0, $xmm0, $xmm1
+...
+---
+# We assume 0 for undefined bytes. Here one of the results that use the constant
+# changes, so it has to become one without them: other passes may assume
+# something else, and the other result would not fit anymore.
+# CHECK-LABEL: name: defined_bytes
+# CHECK-NOT:   %const.0
+# CHECK:       VMOVDQArm $rip, 1, $noreg, %const.1, $noreg
+# CHECK-NOT:   %const.0
+# CHECK:       RET 0
+name: defined_bytes
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> <i8 1, i8 0, i8 undef, i8 undef, i8 15, i8 6, i8 13, i8 4, i8 11, i8 2, i8 9, i8 0, i8 7, i8 14, i8 5, i8 12>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:vr128 = VPSHUFBrm %0, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %3:vr128 = VPSHUFBrm %1, $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %4:vr128 = VPSLLWri %3, 3
+    %5:vr128 = VPSLLWri %4, 2
+    $xmm0 = COPY %2
+    $xmm1 = COPY %5
+    RET 0, $xmm0, $xmm1
+...
+---
+# Nothing that we model uses the constant, so it stays as it is.
+# CHECK-LABEL: name: undefined_elsewhere
+# CHECK:       [[M:%[0-9]+]]:vr128 = VMOVDQArm $rip, 1, $noreg, %const.0, $noreg
+# CHECK:       VPSLLWri %0, 5
+# CHECK:       VPMULHRSWrr %{{[0-9]+}}, [[M]]
+# STATS:       undefined_elsewhere: 2 -> 1 operations
+name: undefined_elsewhere
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> <i8 1, i8 0, i8 undef, i8 undef, i8 15, i8 6, i8 13, i8 4, i8 11, i8 2, i8 9, i8 0, i8 7, i8 14, i8 5, i8 12>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VMOVDQArm $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %2:vr128 = VPSLLWri %0, 3
+    %3:vr128 = VPSLLWri %2, 2
+    %4:vr128 = VPMULHRSWrr %3, %1
+    $xmm0 = COPY %4
+    RET 0, $xmm0
+...
+---
+# INSERTPS could load the element directly, but we cannot read that form.
+# CHECK-LABEL: name: partial_load
+# CHECK:       [[M:%[0-9]+]]:vr128 = VMOVAPSrm $rip, 1, $noreg, %const.0, $noreg
+# CHECK:       VINSERTPSrri %{{[0-9]+}}, [[M]], 64
+# STATS:       partial_load: 4 -> 3 operations
+# TRIP:        partial_load: 4 instructions modelled
+name: partial_load
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<4 x float> <float 0.0, float 1.0, float 0.0, float 0.0>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VPSLLWri %0, 3
+    %2:vr128 = VPSLLWri %1, 2
+    %3:vr128 = VMOVAPSrm $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %4:vr128 = VINSERTPSrri %2, %3, 64
+    $xmm0 = COPY %4
+    RET 0, $xmm0
+...
+---
+# Loads keep their form, here a broadcast of 4 bytes.
+# CHECK-LABEL: name: broadcast
+# CHECK:       [[M:%[0-9]+]]:vr256 = VPBROADCASTDYrm $rip, 1, $noreg, %const.0, $noreg
+# CHECK-NEXT:  VPANDYrr %0, [[M]]
+# CHECK-NEXT:  $ymm0 = COPY
+# STATS:       broadcast: 3 -> 2 operations
+name: broadcast
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: 'i32 255'
+    alignment: 4
+body: |
+  bb.0:
+    liveins: $ymm0
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = VPBROADCASTDYrm $rip, 1, $noreg, %const.0, $noreg :: (load (s32) from constant-pool)
+    %2:vr256 = VPANDYrr %0, %1
+    %3:vr256 = VPANDYrr %2, %1
+    $ymm0 = COPY %3
+    RET 0, $ymm0
+...
+---
+# The constant is in a register already. The one with undefined bytes is not
+# used that way.
+# CHECK-LABEL: name: other_block
+# CHECK:       bb.1:
+# CHECK-NEXT:  [[R:%[0-9]+]]:vr128 = VPANDrr %0, %1
+# CHECK-NEXT:  VPSHUFBrr %0, %2
+# CHECK-NEXT:  $xmm0 = COPY [[R]]
+# STATS:       other_block: 4 -> 2 operations
+name: other_block
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<8 x i16> splat (i16 4095)'
+    alignment: 16
+  - id: 1
+    value: '<16 x i8> <i8 1, i8 0, i8 undef, i8 undef, i8 15, i8 6, i8 13, i8 4, i8 11, i8 2, i8 9, i8 0, i8 7, i8 14, i8 5, i8 12>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VMOVDQArm $rip, 1, $noreg, %const.0, $noreg :: (load (s128) from constant-pool)
+    %2:vr128 = VMOVDQArm $rip, 1, $noreg, %const.1, $noreg :: (load (s128) from constant-pool)
+
+
+  bb.1:
+    %3:vr128 = VPSLLWri %0, 4
+    %4:vr128 = VPSRLWri %3, 4
+    %5:vr128 = VPANDrr %4, %1
+    %6:vr128 = VPSHUFBrr %0, %2
+    $xmm0 = COPY %5
+    $xmm1 = COPY %6
+    RET 0, $xmm0, $xmm1
+...
+---
+# A mask would do, but the block loads no constant.
+# CHECK-LABEL: name: no_new_constant
+# CHECK-NOT:   constant-pool
+# CHECK:       VPSLLWri
+# CHECK-NEXT:  VPSRLWri
+# STATS:       no_new_constant: nothing to improve
+name: no_new_constant
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VPSLLWri %0, 4
+    %2:vr128 = VPSRLWri %1, 4
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...
+---
+# CHECK-LABEL: name: shifts
+# CHECK:       VPSLLDYri %0, 5
+# CHECK-NEXT:  VPSRADYri %0, 31
+# STATS:       shifts: 4 -> 2 operations
+name: shifts
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $ymm0
+    %0:vr256 = COPY $ymm0
+    %1:vr256 = VPSLLDYri %0, 3
+    %2:vr256 = VPSLLDYri %1, 2
+    %3:vr256 = VPSRADYri %0, 20
+    %4:vr256 = VPSRADYri %3, 77
+    $ymm0 = COPY %2
+    $ymm1 = COPY %4
+    RET 0, $ymm0, $ymm1
+...
+---
+# Both shifts move whole bytes, so this is one shuffle.
+# CHECK-LABEL: name: rotate_bytes
+# CHECK:       VPSHUFDri %0, 177
+# CHECK-NEXT:  $xmm0 = COPY
+# STATS:       rotate_bytes: 3 -> 1 operations
+name: rotate_bytes
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VPSLLQri %0, 32
+    %2:vr128 = VPSRLQri %0, 32
+    %3:vr128 = VPORrr %1, %2
+    $xmm0 = COPY %3
+    RET 0, $xmm0
+...
+---
+# Shuffles that only a shift computes in one instruction.
+# CHECK-LABEL: name: bytes_of_elements
+# CHECK:       VPSRLDri %0, 24
+# CHECK-NEXT:  $xmm0 = COPY
+# SSE-LABEL:   name: bytes_of_elements
+# SSE:         PSRLDri %0, 24
+# STATS:       bytes_of_elements: 2 -> 1 operations
+name: bytes_of_elements
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $xmm0
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = VPSRLDri %0, 8
+    %2:vr128 = VPSRLDri %1, 16
+    $xmm0 = COPY %2
+    RET 0, $xmm0
+...
+---
+# Unknown positions, also from memory: the address is not simply a constant.
+# STATS:       variable_positions: nothing to improve
+# TRIP:        variable_positions: 2 instructions modelled
+name: variable_positions
+tracksRegLiveness: true
+constants:
+  - id: 0
+    value: '<16 x i8> <i8 15, i8 14, i8 13, i8 12, i8 11, i8 10, i8 9, i8 8, i8 7, i8 6, i8 5, i8 4, i8 3, i8 2, i8 1, i8 0>'
+    alignment: 16
+body: |
+  bb.0:
+    liveins: $xmm0, $xmm1, $rdi
+    %0:vr128 = COPY $xmm0
+    %1:vr128 = COPY $xmm1
+    %2:gr64_nosp = COPY $rdi
+    %3:vr128 = VPSHUFBrr %0, %1
+    %4:vr128 = VPSHUFBrm %3, $noreg, 1, %2, %const.0, $noreg :: (load (s128))
+    $xmm0 = COPY %4
+    RET 0, $xmm0
+...

@@ -1,0 +1,69 @@
+# RUN: superopt --mcpu=znver3 %s -o - | FileCheck %s
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+  define void @insert_load() { ret void }
+  define void @store_between() { ret void }
+  define void @unchanged() { ret void }
+...
+---
+# The second of three inserts is overwritten. The last one still loads its number
+# itself, and with the same size.
+# CHECK-LABEL: name: insert_load{{$}}
+# CHECK-NOT: MOV32rm
+# CHECK: VPINSRDrri {{.*}}, 1
+# CHECK-NEXT: VPINSRDrmi {{%[0-9]+}}, %0, 1, $noreg, 4, $noreg, 2 :: (load (s32))
+# CHECK-NEXT: $xmm0 = COPY
+# CHECK: RET
+name: insert_load
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $esi, $edx, $ecx
+    %1:gr64 = COPY $rdi
+    %2:gr32 = COPY $esi
+    %3:gr32 = COPY $edx
+    %4:gr32 = COPY $ecx
+    %5:vr128 = VMOVDI2PDIrr %2
+    %6:vr128 = VPINSRDrri %5, %3, 1
+    %7:vr128 = VPINSRDrri %6, %4, 2
+    %8:vr128 = VPINSRDrmi %7, %1, 1, $noreg, 4, $noreg, 2 :: (load (s32))
+    $xmm0 = COPY %8
+    RET 0, $xmm0
+...
+---
+# The load must not move behind the store.
+# CHECK-LABEL: name: store_between{{$}}
+# CHECK: (load (s16))
+# CHECK: MOV16mi
+# CHECK-NOT: load
+# CHECK: RET
+name: store_between
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $xmm0
+    %1:gr64 = COPY $rdi
+    %2:vr128 = COPY $xmm0
+    %3:vr128 = VPINSRWrmi %2, %1, 1, $noreg, 0, $noreg, 3 :: (load (s16))
+    MOV16mi %1, 1, $noreg, 0, $noreg, 5 :: (store (s16))
+    %4:vr128 = VPSHUFLWri %3, 177
+    %5:vr128 = VPSHUFLWri %4, 177
+    $xmm0 = COPY %5
+    RET 0, $xmm0
+...
+---
+# CHECK-LABEL: name: unchanged{{$}}
+# CHECK: VPINSRBrmi %1, %0, 1, $noreg, 0, $noreg, 3 :: (load (s8))
+# CHECK: RET
+name: unchanged
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $rdi, $xmm0
+    %1:gr64 = COPY $rdi
+    %2:vr128 = COPY $xmm0
+    %3:vr128 = VPINSRBrmi %2, %1, 1, $noreg, 0, $noreg, 3 :: (load (s8))
+    $xmm0 = COPY %3
+    RET 0, $xmm0
+...
